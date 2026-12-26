@@ -95,7 +95,7 @@ void main() {
     resize,
     render(staticData, dynamicData, viewProj) {
       resize();
-      gl.clearColor(0.55, 0.72, 0.90, 1);
+      gl.clearColor(0.58, 0.56, 0.51, 1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.useProgram(program);
       gl.uniformMatrix4fv(viewProjLocation, false, viewProj);
@@ -255,8 +255,8 @@ fn fs(input: VertexOutput) -> @location(0) vec4<f32> {
       resize();
       uniformData.set(viewProj, 0);
       uniformData.set([cameraPos[0], cameraPos[1], cameraPos[2], fogNear], 16);
-      uniformData.set([0.35, 0.8, 0.45, fogFar], 20);
-      uniformData.set([0.55, 0.72, 0.90, 1], 24);
+      uniformData.set([0.40, 0.78, 0.42, fogFar], 20);
+      uniformData.set([0.58, 0.56, 0.51, 1], 24);
       uniformData.set([0, 1, 1, 1], 28);
       device.queue.writeBuffer(uniformBuffer, 0, uniformData);
       if (!staticBuffer || staticSize !== staticData.byteLength) {
@@ -279,7 +279,7 @@ fn fs(input: VertexOutput) -> @location(0) vec4<f32> {
       const pass = encoder.beginRenderPass({
         colorAttachments: [{
           view: context.getCurrentTexture().createView(),
-          clearValue: { r: 0.55, g: 0.72, b: 0.90, a: 1 },
+          clearValue: { r: 0.58, g: 0.56, b: 0.51, a: 1 },
           loadOp: 'clear',
           storeOp: 'store'
         }],

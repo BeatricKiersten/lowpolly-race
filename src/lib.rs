@@ -4,7 +4,7 @@ use core::f32::consts::PI;
 use core::mem::MaybeUninit;
 
 pub const MAX_CARS: usize = 4;
-pub const STATE_FLOATS: usize = 20;
+pub const STATE_FLOATS: usize = 27;
 pub const TRACK_SAMPLES: usize = 256;
 pub const TRACK_FLOATS: usize = 7;
 pub const TRACK_HALF_WIDTH: f32 = 7.0;
@@ -36,6 +36,14 @@ pub const S_BRAKE: usize = 15;
 pub const S_PITCH: usize = 16;
 pub const S_ROLL: usize = 17;
 pub const S_SHIFT: usize = 18;
+pub const S_SUSP: usize = 19;
+pub const S_MUD: usize = 20;
+pub const S_DMG_BODY: usize = 21;
+pub const S_DMG_TIRE: usize = 22;
+pub const S_DMG_SUSP: usize = 23;
+pub const S_DMG_DOOR: usize = 24;
+pub const S_DMG_GLASS: usize = 25;
+pub const S_IMPACT: usize = 26;
 
 const TAU: f32 = 2.0 * PI;
 const MASS: f32 = 1800.0;
@@ -69,6 +77,9 @@ struct Car {
     last_lap: f32,
     best_lap: f32,
     reverse_timer: f32,
+    pitch_vel: f32,
+    roll_vel: f32,
+    ai_steer: f32,
 }
 
 pub struct Simulation {
@@ -120,6 +131,9 @@ impl Simulation {
             last_lap: 0.0,
             best_lap: 0.0,
             reverse_timer: 0.0,
+            pitch_vel: 0.0,
+            roll_vel: 0.0,
+            ai_steer: 0.0,
         };
         let mut cars = [empty; MAX_CARS];
         for i in 0..MAX_CARS {
@@ -140,6 +154,9 @@ impl Simulation {
                 last_lap: 0.0,
                 best_lap: 0.0,
                 reverse_timer: 0.0,
+                pitch_vel: 0.0,
+                roll_vel: 0.0,
+                ai_steer: 0.0,
             };
         }
         Self {
@@ -196,15 +213,22 @@ impl Simulation {
         let handbrake = (input & INPUT_HANDBRAKE) != 0;
         let throttle_f = if throttle { 1.0 } else { 0.0 };
         let brake_f = if brake { 1.0 } else { 0.0 };
-        let steer_input = if (input & INPUT_RIGHT) != 0 {
-            -1.0
-        } else if (input & INPUT_LEFT) != 0 {
-            1.0
+        let max_steer = 0.48 / (1.0 + s[S_U].abs() * 0.065)
+            * (1.0 - 0.30 * s[S_DMG_SUSP].min(1.0));
+        // AI cars steer proportionally to the racing-line error; the player
+        // steers through the binary input bits.
+        let steer_target = if index != 0 {
+            self.cars[index].ai_steer.clamp(-max_steer, max_steer)
         } else {
-            0.0
+            let steer_input = if (input & INPUT_RIGHT) != 0 {
+                -1.0
+            } else if (input & INPUT_LEFT) != 0 {
+                1.0
+            } else {
+                0.0
+            };
+            steer_input * max_steer
         };
-        let max_steer = 0.48 / (1.0 + s[S_U].abs() * 0.065);
-        let steer_target = steer_input * max_steer;
         s[S_STEER] += (steer_target - s[S_STEER]) * (dt * 5.0).min(1.0);
         if (input & INPUT_SHIFT_UP) != 0 && s[S_SHIFT] <= 0.0 {
             if s[S_GEAR] < 0.0 {
@@ -294,8 +318,12 @@ impl Simulation {
         }
         brake_force = brake_force.min(MASS * s[S_U].abs() / dt);
         let slip = s[S_SLIP].clamp(0.0, 1.0);
-        let drag = 0.5 * 1.2 * 0.42 * s[S_U] * s[S_U].abs() * (1.0 - 0.35 * slip);
-        let rolling = (180.0 + if s[S_OFF_TRACK] > 0.5 { 700.0 } else { 0.0 }) * s[S_U].signum();
+        let drag = 0.5 * 1.2 * 0.42 * s[S_U] * s[S_U].abs() * (1.0 - 0.35 * slip)
+            + (260.0 * s[S_DMG_BODY] + 140.0 * s[S_DMG_DOOR]) * s[S_U].signum();
+        let rolling = (180.0
+            + 500.0 * s[S_DMG_TIRE].min(1.0)
+            + if s[S_OFF_TRACK] > 0.5 { 700.0 } else { 0.0 })
+            * s[S_U].signum();
         let engine_brake = if !throttle && gear > 0 && s[S_U].abs() > 1.0 {
             450.0 * s[S_U].signum()
         } else {
@@ -307,28 +335,41 @@ impl Simulation {
         let alpha_f = (s[S_V] + AXLE_A * s[S_R]).atan2(slip_speed) - s[S_STEER];
         let alpha_r = (s[S_V] - AXLE_B * s[S_R]).atan2(slip_speed);
         let low_speed = (s[S_U].abs() / 4.0).min(1.0);
-        let fz_f = MASS * GRAVITY * AXLE_B / (AXLE_A + AXLE_B);
-        let fz_r = MASS * GRAVITY * AXLE_A / (AXLE_A + AXLE_B);
-        let max_f = MU * fz_f;
-        let max_r = MU * fz_r;
+        // Longitudinal load transfer: braking loads the front axle, hard
+        // acceleration unloads it. Real physics, not an arcade clamp.
+        let wheelbase = AXLE_A + AXLE_B;
+        let transfer = (fx * 0.55 / wheelbase).clamp(-4500.0, 4500.0);
+        let fz_f = (MASS * GRAVITY * AXLE_B / wheelbase - transfer).max(600.0);
+        let fz_r = (MASS * GRAVITY * AXLE_A / wheelbase + transfer).max(600.0);
+        // Tire condition: wear, mud caked on the tires, damaged suspension
+        // and loose rally surfaces all bleed grip.
+        let mu_eff = MU
+            * (1.0 - 0.15 * s[S_DMG_TIRE].min(1.0))
+            * (1.0 - 0.30 * s[S_MUD])
+            * (1.0 - 0.20 * s[S_DMG_SUSP].min(1.0))
+            * if s[S_OFF_TRACK] > 0.5 { 0.65 } else { 1.0 };
+        let max_f = mu_eff * fz_f;
+        let max_r = mu_eff * fz_r;
         let long_f = (drive.abs() * 0.35 + brake_force * 0.35).min(max_f * 0.95);
         let long_r = (drive.abs() * 0.45 + brake_force * 0.45).min(max_r * 0.95);
         let lat_cap_f = max_f * (1.0 - (long_f / max_f).powi(2)).sqrt().max(0.15);
         let lat_cap_r = max_r * (1.0 - (long_r / max_r).powi(2)).sqrt().max(0.15);
-        // Speed-sensitive grip: keeps the car planted at high speed so it no
-        // longer snaps into a drift, while still allowing deliberate slides.
-        let grip_boost = 1.0 + 0.22 * (s[S_U].abs() / 30.0).min(1.0);
-        let lat_cap_f = (lat_cap_f * grip_boost).min(max_f * 1.35);
-        let lat_cap_r = (lat_cap_r * grip_boost).min(max_r * 1.35);
-        let fyf = (-105000.0 * alpha_f).clamp(-lat_cap_f, lat_cap_f) * low_speed;
-        let mut fyr = (-125000.0 * alpha_r).clamp(-lat_cap_r, lat_cap_r) * low_speed;
+        // Mild high-speed stabilisation only; the real character now comes
+        // from the Pacejka-style falloff below.
+        let grip_boost = 1.0 + 0.10 * (s[S_U].abs() / 30.0).min(1.0);
+        let lat_cap_f = (lat_cap_f * grip_boost).min(max_f * 1.12);
+        let lat_cap_r = (lat_cap_r * grip_boost).min(max_r * 1.12);
+        // Pacejka-style lateral tire (negative slope: force opposes slip),
+        // peaking around 8 degrees then decaying gently to ~78%.
+        let fyf = -tire_curve(alpha_f) * lat_cap_f * low_speed;
+        let mut fyr = -tire_curve(alpha_r) * lat_cap_r * low_speed;
         if handbrake {
             fyr *= 0.5;
         }
         let u_dot = fx / MASS + s[S_V] * s[S_R];
         let v_dot = (fyf * s[S_STEER].cos() + fyr) / MASS - s[S_U] * s[S_R];
         let r_dot = (AXLE_A * fyf * s[S_STEER].cos() - AXLE_B * fyr) / INERTIA
-            - s[S_R] * (0.85 + 0.006 * s[S_U].abs());
+            - s[S_R] * (1.05 + 0.008 * s[S_U].abs());
         s[S_U] += u_dot * dt;
         s[S_V] += v_dot * dt;
         s[S_R] += r_dot * dt;
@@ -344,19 +385,52 @@ impl Simulation {
         let cy = s[S_YAW].cos();
         s[S_X] += (sy * s[S_U] + cy * s[S_V]) * dt;
         s[S_Z] += (cy * s[S_U] - sy * s[S_V]) * dt;
+        // Second-order suspension: the body pitch/roll chases the target
+        // through a spring-damper, giving real bounce, dive and body roll.
+        let pitch_target = (-u_dot * 0.020).clamp(-0.10, 0.10);
+        let roll_target = (v_dot * 0.022).clamp(-0.18, 0.18);
+        let susp_soft = 1.0 + 0.8 * s[S_DMG_SUSP].min(1.0);
+        let (mut pitch_vel, mut roll_vel) =
+            (self.cars[index].pitch_vel, self.cars[index].roll_vel);
+        pitch_vel += ((pitch_target - s[S_PITCH]) * 90.0 / susp_soft - pitch_vel * 10.0) * dt;
+        roll_vel += ((roll_target - s[S_ROLL]) * 90.0 / susp_soft - roll_vel * 10.0) * dt;
+        s[S_PITCH] = (s[S_PITCH] + pitch_vel * dt).clamp(-0.14, 0.14);
+        s[S_ROLL] = (s[S_ROLL] + roll_vel * dt).clamp(-0.22, 0.22);
+        // Front suspension compression (0 = bottomed out, 1 = extended),
+        // read by the renderer to squat the body.
+        s[S_SUSP] = (0.5 + s[S_PITCH] * 4.0).clamp(0.0, 1.0);
+        // Damaged suspension wobbles the steering at speed.
+        let wobble = s[S_DMG_SUSP].min(1.0) * 0.05 * (self.time * 9.0).sin() * low_speed;
+        s[S_STEER] += wobble;
+        // Tire wear from slip energy and handbrake abuse.
+        let slip_energy = (alpha_f.abs() + alpha_r.abs()) * s[S_U].abs();
+        let handbrake_abuse = if handbrake && s[S_U].abs() > 2.0 { 0.003 } else { 0.0 };
+        let wear = s[S_DMG_TIRE]
+            + (slip_energy * 6.0e-4 + handbrake_abuse) * dt;
+        s[S_DMG_TIRE] = wear.clamp(0.0, 1.0);
+        // Mud sticks to the car off track and slowly washes off on tarmac.
+        let mud = if s[S_OFF_TRACK] > 0.5 {
+            s[S_MUD] + dt * 0.30
+        } else {
+            (s[S_MUD] - dt * 0.04).max(0.0)
+        };
+        s[S_MUD] = mud.clamp(0.0, 1.0);
+        // Impact flash decays exponentially for camera shake and FX.
+        s[S_IMPACT] *= core::f32::consts::E.powf(-6.0 * dt);
         s[S_THROTTLE] = throttle_f;
         s[S_BRAKE] = brake_f;
-        s[S_PITCH] = (-u_dot * 0.010).clamp(-0.09, 0.09);
-        s[S_ROLL] = (v_dot * 0.016).clamp(-0.14, 0.14);
         s[S_SHIFT] = (s[S_SHIFT] - dt).max(0.0);
         self.cars[index].state = s;
+        self.cars[index].pitch_vel = pitch_vel;
+        self.cars[index].roll_vel = roll_vel;
         self.cars[index].reverse_timer = reverse_timer;
     }
 
-    fn ai_input(&self, index: usize) -> u32 {
-        let car = &self.cars[index];
+    fn ai_input(&mut self, index: usize) -> u32 {
+        let car = self.cars[index];
         let s = &car.state;
-        let look = (car.track_index + 10) % TRACK_SAMPLES;
+        let track_index = car.track_index;
+        let look = (track_index + 10) % TRACK_SAMPLES;
         let target = &self.track[look];
         let dx = target.x - s[S_X];
         let dz = target.z - s[S_Z];
@@ -368,21 +442,22 @@ impl Simulation {
         while error < -PI {
             error += TAU;
         }
-        let current = &self.track[car.track_index];
+        let current = &self.track[track_index];
         let lateral = (s[S_X] - current.x) * current.nx + (s[S_Z] - current.z) * current.nz;
-        error -= lateral * 0.035;
+        error -= lateral * 0.025;
+        // Proportional steering, tuned for the new tire curve.
+        let steer = (error * 1.3 - s[S_V] * 0.045).clamp(-0.5, 0.5);
+        self.cars[index].ai_steer = steer;
         let mut input = 0;
-        if error > 0.01 {
-            input |= INPUT_LEFT;
-        } else if error < -0.01 {
-            input |= INPUT_RIGHT;
-        }
-        let ahead = &self.track[(car.track_index + 20) % TRACK_SAMPLES];
+        let ahead = &self.track[(track_index + 8) % TRACK_SAMPLES];
         let dot = (current.tx * ahead.tx + current.tz * ahead.tz).clamp(-1.0, 1.0);
         let curvature = dot.acos();
-        let mut target_speed = (28.0 - curvature * 40.0).clamp(12.0, 28.0);
+        let mut target_speed = (26.0 - curvature * 45.0).clamp(10.0, 26.0);
         if s[S_OFF_TRACK] > 0.5 || error.abs() > 0.25 {
-            target_speed = target_speed.min(10.0);
+            target_speed = target_speed.min(8.0);
+        }
+        if s[S_MUD] > 0.5 {
+            target_speed = target_speed.min(12.0);
         }
         if s[S_U] < target_speed {
             input |= INPUT_THROTTLE;
@@ -427,25 +502,58 @@ impl Simulation {
     }
 
     fn resolve_collisions(&mut self) {
+        const CONTACT_DIST: f32 = 3.1;
         for i in 0..MAX_CARS {
             for j in (i + 1)..MAX_CARS {
-                let a = self.cars[i].state;
-                let b = self.cars[j].state;
-                let dx = b[S_X] - a[S_X];
-                let dz = b[S_Z] - a[S_Z];
+                let dx = self.cars[j].state[S_X] - self.cars[i].state[S_X];
+                let dz = self.cars[j].state[S_Z] - self.cars[i].state[S_Z];
                 let dist = (dx * dx + dz * dz).sqrt();
-                if dist > 0.0001 && dist < 2.8 {
-                    let nx = dx / dist;
-                    let nz = dz / dist;
-                    let overlap = (2.8 - dist) * 0.5;
-                    self.cars[i].state[S_X] -= nx * overlap;
-                    self.cars[i].state[S_Z] -= nz * overlap;
-                    self.cars[j].state[S_X] += nx * overlap;
-                    self.cars[j].state[S_Z] += nz * overlap;
-                    self.cars[i].state[S_U] *= 0.88;
-                    self.cars[j].state[S_U] *= 0.88;
-                    self.cars[i].state[S_R] *= 0.5;
-                    self.cars[j].state[S_R] *= 0.5;
+                if dist < 0.0001 || dist >= CONTACT_DIST {
+                    continue;
+                }
+                let nx = dx / dist;
+                let nz = dz / dist;
+                let overlap = (CONTACT_DIST - dist) * 0.5;
+                self.cars[i].state[S_X] -= nx * overlap;
+                self.cars[i].state[S_Z] -= nz * overlap;
+                self.cars[j].state[S_X] += nx * overlap;
+                self.cars[j].state[S_Z] += nz * overlap;
+                let (vax, vaz) = world_velocity(&self.cars[i].state);
+                let (vbx, vbz) = world_velocity(&self.cars[j].state);
+                let rvn = (vbx - vax) * nx + (vbz - vaz) * nz;
+                if rvn >= 0.0 {
+                    continue;
+                }
+                // Equal-mass impulse with restitution, plus tangential
+                // friction so glancing hits scrape instead of glue.
+                let e = 0.35;
+                let jimp = -(1.0 + e) * rvn * 0.5 * MASS;
+                let rtx = (vbx - vax) - rvn * nx;
+                let rtz = (vbz - vaz) - rvn * nz;
+                let rt = (rtx * rtx + rtz * rtz).sqrt().max(0.0001);
+                let jt = (rt * 0.5 * MASS).min(0.4 * jimp);
+                let ix = jimp * nx + jt * rtx / rt;
+                let iz = jimp * nz + jt * rtz / rt;
+                apply_world_impulse(&mut self.cars[i].state, -ix, -iz);
+                apply_world_impulse(&mut self.cars[j].state, ix, iz);
+                self.cars[i].state[S_R] *= 0.7;
+                self.cars[j].state[S_R] *= 0.7;
+                // Crash damage scales with closing speed.
+                let impact = -rvn;
+                if impact > 1.0 {
+                    let body = impact * 0.018;
+                    for k in [i, j] {
+                        let st = &mut self.cars[k].state;
+                        st[S_DMG_BODY] = (st[S_DMG_BODY] + body * 0.5).min(1.0);
+                        if impact > 5.0 {
+                            st[S_DMG_GLASS] = (st[S_DMG_GLASS] + impact * 0.012).min(1.0);
+                            st[S_DMG_DOOR] = (st[S_DMG_DOOR] + impact * 0.010).min(1.0);
+                        }
+                        if impact > 8.0 {
+                            st[S_DMG_SUSP] = (st[S_DMG_SUSP] + impact * 0.008).min(1.0);
+                        }
+                        st[S_IMPACT] = (impact * 0.1).min(1.0);
+                    }
                 }
             }
         }
@@ -494,6 +602,34 @@ impl Simulation {
         self.cars[index].state[S_OFF_TRACK] = if lateral.abs() > TRACK_HALF_WIDTH { 1.0 } else { 0.0 };
         self.cars[index].track_index = best;
     }
+}
+
+fn tire_curve(slip_angle: f32) -> f32 {
+    // Rally tire: grip rises linearly to the peak around 8 degrees of slip,
+    // then decays gently to 70% instead of falling off a cliff. Slides stay
+    // driveable while overdriving the front still washes out.
+    let a = slip_angle.abs();
+    let peak = 0.14;
+    if a < peak {
+        slip_angle / peak
+    } else {
+        slip_angle.signum() * (1.0 - 0.22 * ((a - peak) / 0.45).min(1.0))
+    }
+}
+
+fn world_velocity(s: &[f32; STATE_FLOATS]) -> (f32, f32) {
+    let sy = s[S_YAW].sin();
+    let cy = s[S_YAW].cos();
+    (sy * s[S_U] + cy * s[S_V], cy * s[S_U] - sy * s[S_V])
+}
+
+fn apply_world_impulse(s: &mut [f32; STATE_FLOATS], ix: f32, iz: f32) {
+    let sy = s[S_YAW].sin();
+    let cy = s[S_YAW].cos();
+    let vx = sy * s[S_U] + cy * s[S_V] + ix / MASS;
+    let vz = cy * s[S_U] - sy * s[S_V] + iz / MASS;
+    s[S_U] = vx * sy + vz * cy;
+    s[S_V] = vx * cy - vz * sy;
 }
 
 fn torque_curve(rpm: f32) -> f32 {
@@ -674,6 +810,84 @@ mod tests {
         sim.cars[1].state[S_YAW] = player[S_YAW];
         sim.update_slipstream();
         assert!(sim.cars[0].state[S_SLIP] > 0.5);
+    }
+
+    #[test]
+    fn collision_transfers_momentum_and_damage() {
+        let mut sim = Simulation::new();
+        let player = sim.cars[0].state;
+        // Put car 1 directly in front of the player, stationary.
+        let sy = player[S_YAW].sin();
+        let cy = player[S_YAW].cos();
+        sim.cars[1].state[S_X] = player[S_X] + sy * 2.5;
+        sim.cars[1].state[S_Z] = player[S_Z] + cy * 2.5;
+        sim.cars[1].state[S_YAW] = player[S_YAW];
+        sim.cars[0].state[S_U] = 12.0;
+        sim.step(1.0 / 60.0, 0);
+        assert!(sim.car_state(0)[S_IMPACT] > 0.0, "impact flash missing");
+        assert!(sim.car_state(0)[S_DMG_BODY] > 0.0, "body damage missing");
+        assert!(sim.car_state(1)[S_U].abs() > 0.5, "victim did not get pushed");
+    }
+
+    #[test]
+    fn mud_accumulates_off_track() {
+        let mut sim = Simulation::new();
+        let sample = sim.track[0];
+        let lateral = TRACK_HALF_WIDTH + 6.0;
+        sim.cars[0].state[S_X] = sample.x + sample.nx * lateral;
+        sim.cars[0].state[S_Z] = sample.z + sample.nz * lateral;
+        for _ in 0..120 {
+            sim.step(1.0 / 60.0, INPUT_THROTTLE);
+        }
+        assert!(sim.car_state(0)[S_MUD] > 0.2, "mud not accumulating");
+    }
+
+    #[test]
+    fn worn_tires_give_less_grip() {
+        let fresh_yaw;
+        let worn_yaw;
+        {
+            let mut sim = Simulation::new();
+            for _ in 0..120 {
+                sim.step(1.0 / 60.0, INPUT_THROTTLE);
+            }
+            for _ in 0..120 {
+                sim.step(1.0 / 60.0, INPUT_THROTTLE | INPUT_LEFT);
+            }
+            fresh_yaw = sim.car_state(0)[S_YAW];
+        }
+        {
+            let mut sim = Simulation::new();
+            sim.cars[0].state[S_DMG_TIRE] = 1.0;
+            for _ in 0..120 {
+                sim.step(1.0 / 60.0, INPUT_THROTTLE);
+            }
+            for _ in 0..120 {
+                sim.step(1.0 / 60.0, INPUT_THROTTLE | INPUT_LEFT);
+            }
+            worn_yaw = sim.car_state(0)[S_YAW];
+        }
+        let fresh_turn = (fresh_yaw - 0.0).abs();
+        let worn_turn = (worn_yaw - 0.0).abs();
+        assert!(worn_turn < fresh_turn, "worn tires should corner slower");
+    }
+
+    #[test]
+    fn suspension_bounces_after_brake_release() {
+        let mut sim = Simulation::new();
+        for _ in 0..120 {
+            sim.step(1.0 / 60.0, INPUT_THROTTLE);
+        }
+        for _ in 0..60 {
+            sim.step(1.0 / 60.0, INPUT_BRAKE);
+        }
+        let pitched = sim.car_state(0)[S_PITCH].abs();
+        for _ in 0..30 {
+            sim.step(1.0 / 60.0, 0);
+        }
+        let settled = sim.car_state(0)[S_PITCH].abs();
+        assert!(pitched > 0.005, "no brake dive");
+        assert!(settled < pitched, "suspension should settle back");
     }
 
     #[test]

@@ -11,7 +11,7 @@ async function createSimulation() {
   exports.lp_init();
   const memory = new Float32Array(exports.memory.buffer, exports.lp_state_ptr(), exports.lp_car_count() * exports.lp_state_stride());
   const stride = exports.lp_state_stride();
-  const fields = 20;
+  const fields = 27;
   const read = () => {
     const states = [];
     for (let car = 0; car < exports.lp_car_count(); car++) {

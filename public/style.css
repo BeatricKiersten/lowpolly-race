@@ -76,6 +76,21 @@ body {
   font-weight: 700;
 }
 
+.damage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #b9c7d8;
+  font-size: 11px;
+  border-top: 1px solid #ffffff22;
+  padding-top: 6px;
+}
+
+.damage b {
+  color: #fbbf24;
+  font-variant-numeric: tabular-nums;
+}
+
 #controls {
   position: fixed;
   right: 16px;
