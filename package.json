@@ -1,0 +1,12 @@
+{
+  "name": "lowpolly-race",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-wasm.mjs",
+    "test": "cargo test && npm run build && node --test tests/*.test.mjs",
+    "check": "node --check public/math.js && node --check public/geometry.js && node --check public/renderer.js && node --check public/main.js",
+    "serve": "python3 -m http.server 8080 --bind 127.0.0.1 --directory public"
+  }
+}

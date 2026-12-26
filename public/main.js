@@ -1,0 +1,334 @@
+import { perspective, lookAt, multiply } from './math.js';
+import { readTrack, buildStatic, buildCarMeshes, dynamicCapacity, writeCar } from './geometry.js';
+import { createRenderer } from './renderer.js';
+
+const STATE_FLOATS = 20;
+const STEP = 1 / 60;
+const KEY_INPUTS = {
+  KeyW: 1,
+  ArrowUp: 1,
+  KeyS: 2,
+  ArrowDown: 2,
+  KeyA: 4,
+  ArrowLeft: 4,
+  KeyD: 8,
+  ArrowRight: 8,
+  Space: 16,
+  KeyQ: 64,
+  KeyE: 32
+};
+
+let canvas = document.getElementById('game-canvas');
+const speedElement = document.getElementById('speed');
+const rpmElement = document.getElementById('rpm');
+const gearElement = document.getElementById('gear');
+const lapElement = document.getElementById('lap');
+const timeElement = document.getElementById('time');
+const lastLapElement = document.getElementById('last-lap');
+const bestLapElement = document.getElementById('best-lap');
+const slipElement = document.getElementById('slipstream');
+const graphicsElement = document.getElementById('graphics');
+const statusElement = document.getElementById('status');
+
+let exports;
+let memory;
+let stateView;
+let trackView;
+let stateMemoryStride = STATE_FLOATS;
+let carCount = 0;
+let currentState;
+let previousState;
+let renderStates;
+let track;
+let carMeshes;
+let staticData;
+let dynamicData;
+let renderer;
+let quality = localStorage.getItem('lowpolly-quality') || 'low';
+let paused = false;
+let edgeMask = 0;
+let accumulator = 0;
+let lastFrame = performance.now();
+let lastHud = 0;
+let lookYaw = 0;
+let lookPitch = 0;
+let dragging = false;
+let lastPointerX = 0;
+let lastPointerY = 0;
+const held = new Set();
+
+async function loadWasm() {
+  const response = await fetch('./lowpoly_race.wasm.base64');
+  const base64 = (await response.text()).trim();
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const result = await WebAssembly.instantiate(bytes, {});
+  exports = result.instance.exports;
+  memory = exports.memory;
+}
+
+function refreshViews() {
+  carCount = exports.lp_car_count();
+  stateMemoryStride = exports.lp_state_stride();
+  const trackCount = exports.lp_track_count();
+  const trackStride = exports.lp_track_stride();
+  stateView = new Float32Array(memory.buffer, exports.lp_state_ptr(), carCount * stateMemoryStride);
+  trackView = new Float32Array(memory.buffer, exports.lp_track_ptr(), trackCount * trackStride);
+}
+
+function copyStates(destination) {
+  for (let car = 0; car < carCount; car++) {
+    const source = car * stateMemoryStride;
+    const target = car * STATE_FLOATS;
+    for (let field = 0; field < STATE_FLOATS; field++) {
+      destination[target + field] = stateView[source + field];
+    }
+  }
+}
+
+function replaceCanvas() {
+  const replacement = canvas.cloneNode(false);
+  canvas.replaceWith(replacement);
+  canvas = replacement;
+  return canvas;
+}
+
+function attachPointer() {
+  canvas.addEventListener('pointerdown', (event) => {
+    dragging = true;
+    lastPointerX = event.clientX;
+    lastPointerY = event.clientY;
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (!dragging) {
+      return;
+    }
+    lookYaw -= (event.clientX - lastPointerX) * 0.005;
+    lookPitch = Math.max(-0.5, Math.min(0.5, lookPitch - (event.clientY - lastPointerY) * 0.005));
+    lastPointerX = event.clientX;
+    lastPointerY = event.clientY;
+  });
+  canvas.addEventListener('pointerup', () => {
+    dragging = false;
+  });
+  canvas.addEventListener('pointercancel', () => {
+    dragging = false;
+  });
+}
+
+function heldMask() {
+  let mask = edgeMask;
+  for (const code of held) {
+    mask |= KEY_INPUTS[code] || 0;
+  }
+  return mask;
+}
+
+function resetRace() {
+  exports.lp_reset();
+  copyStates(currentState);
+  previousState.set(currentState);
+  accumulator = 0;
+  edgeMask = 0;
+}
+
+function lerpAngle(a, b, t) {
+  let difference = b - a;
+  while (difference > Math.PI) {
+    difference -= Math.PI * 2;
+  }
+  while (difference < -Math.PI) {
+    difference += Math.PI * 2;
+  }
+  return a + difference * t;
+}
+
+function updateRenderStates(alpha) {
+  for (let car = 0; car < renderStates.length; car++) {
+    const offset = car * STATE_FLOATS;
+    const target = renderStates[car];
+    for (let field = 0; field < STATE_FLOATS; field++) {
+      if (field === 2) {
+        target[field] = lerpAngle(previousState[offset + field], currentState[offset + field], alpha);
+      } else if (field === 8 || field === 10 || field === 12) {
+        target[field] = currentState[offset + field];
+      } else {
+        target[field] = previousState[offset + field] +
+          (currentState[offset + field] - previousState[offset + field]) * alpha;
+      }
+    }
+  }
+  let offset = 0;
+  for (let car = 1; car < carMeshes.length; car++) {
+    offset = writeCar(dynamicData, offset, carMeshes[car], renderStates[car]);
+  }
+}
+
+function formatTime(seconds) {
+  if (!seconds || seconds <= 0) {
+    return '--:--.---';
+  }
+  const minutes = Math.floor(seconds / 60);
+  const remaining = seconds - minutes * 60;
+  return `${minutes}:${remaining.toFixed(3).padStart(6, '0')}`;
+}
+
+function updateHud(now) {
+  if (now - lastHud < 100) {
+    return;
+  }
+  lastHud = now;
+  const player = currentState;
+  speedElement.textContent = `${Math.round(Math.abs(player[3]) * 3.6)} km/h`;
+  rpmElement.textContent = `${Math.round(player[7])} rpm`;
+  gearElement.textContent = player[8] < 0 ? 'R' : String(player[8]);
+  lapElement.textContent = String(Math.max(0, player[10]));
+  timeElement.textContent = formatTime(exports.lp_race_time());
+  lastLapElement.textContent = formatTime(exports.lp_last_lap());
+  bestLapElement.textContent = formatTime(exports.lp_best_lap());
+  slipElement.textContent = player[9] > 0.05 ? `Slipstream ${Math.round(player[9] * 100)}%` : '';
+  graphicsElement.textContent = quality === 'high' ? 'High · WebGPU' : 'Low · WebGL2';
+}
+
+function frame(now) {
+  const delta = Math.min(0.1, (now - lastFrame) / 1000);
+  lastFrame = now;
+  if (!paused) {
+    accumulator += delta;
+    let steps = 0;
+    while (accumulator >= STEP && steps < 5) {
+      previousState.set(currentState);
+      exports.lp_step(STEP, heldMask());
+      edgeMask = 0;
+      copyStates(currentState);
+      accumulator -= STEP;
+      steps++;
+    }
+    if (steps === 5) {
+      accumulator = 0;
+    }
+  } else {
+    accumulator = 0;
+  }
+  const alpha = Math.min(1, accumulator / STEP);
+  updateRenderStates(alpha);
+  const player = renderStates[0];
+  const yaw = player[2] + lookYaw;
+  const pitch = lookPitch + player[16] * 0.5;
+  const cosPitch = Math.cos(pitch);
+  const forward = [Math.sin(yaw) * cosPitch, Math.sin(pitch), Math.cos(yaw) * cosPitch];
+  const eye = [player[0] + Math.sin(player[2]) * 0.15, 1.15, player[1] + Math.cos(player[2]) * 0.15];
+  const target = [eye[0] + forward[0], eye[1] + forward[1], eye[2] + forward[2]];
+  const fov = (75 + Math.min(15, Math.abs(player[3]) * 0.18)) * Math.PI / 180;
+  const aspect = Math.max(0.1, canvas.clientWidth / Math.max(1, canvas.clientHeight));
+  const projection = perspective(fov, aspect, 0.1, 600);
+  const view = lookAt(eye, target, [0, 1, 0]);
+  const viewProj = multiply(projection, view);
+  renderer.render(staticData, dynamicData, viewProj, eye, 80, 450);
+  updateHud(now);
+  requestAnimationFrame(frame);
+}
+
+async function changeQuality(next) {
+  if (next === 'high' && !navigator.gpu) {
+    statusElement.textContent = 'WebGPU tidak tersedia di browser ini.';
+    return;
+  }
+  const nextCanvas = canvas.cloneNode(false);
+  try {
+    const nextRenderer = await createRenderer(nextCanvas, next);
+    const nextStatic = buildStatic(track, next);
+    const previousRenderer = renderer;
+    renderer = nextRenderer;
+    staticData = nextStatic;
+    quality = next;
+    localStorage.setItem('lowpolly-quality', quality);
+    previousRenderer.dispose();
+    canvas.replaceWith(nextCanvas);
+    canvas = nextCanvas;
+    attachPointer();
+    statusElement.textContent = '';
+  } catch (error) {
+    statusElement.textContent = `Graphics mode gagal: ${error.message}`;
+  }
+}
+
+window.addEventListener('keydown', (event) => {
+  if (KEY_INPUTS[event.code]) {
+    event.preventDefault();
+    if (!held.has(event.code)) {
+      if (event.code === 'KeyQ') {
+        edgeMask |= 64;
+      }
+      if (event.code === 'KeyE') {
+        edgeMask |= 32;
+      }
+    }
+    held.add(event.code);
+  }
+  if (event.code === 'KeyR') {
+    event.preventDefault();
+    resetRace();
+  }
+  if (event.code === 'KeyP') {
+    event.preventDefault();
+    paused = !paused;
+    statusElement.textContent = paused ? 'Paused' : '';
+  }
+  if (event.code === 'KeyG') {
+    event.preventDefault();
+    changeQuality(quality === 'low' ? 'high' : 'low');
+  }
+});
+
+window.addEventListener('keyup', (event) => {
+  held.delete(event.code);
+});
+
+window.addEventListener('blur', () => {
+  held.clear();
+});
+
+graphicsElement.addEventListener('click', () => {
+  changeQuality(quality === 'low' ? 'high' : 'low');
+});
+
+document.getElementById('reset').addEventListener('click', resetRace);
+
+async function init() {
+  await loadWasm();
+  exports.lp_init();
+  refreshViews();
+  track = readTrack(trackView.slice());
+  carMeshes = buildCarMeshes();
+  dynamicData = dynamicCapacity(carMeshes);
+  renderStates = Array.from({ length: carCount }, () => new Float32Array(STATE_FLOATS));
+  currentState = new Float32Array(carCount * STATE_FLOATS);
+  previousState = new Float32Array(carCount * STATE_FLOATS);
+  copyStates(currentState);
+  previousState.set(currentState);
+  staticData = buildStatic(track, quality);
+  try {
+    renderer = await createRenderer(canvas, quality);
+  } catch (error) {
+    if (quality !== 'high') {
+      throw error;
+    }
+    quality = 'low';
+    localStorage.setItem('lowpolly-quality', quality);
+    replaceCanvas();
+    renderer = await createRenderer(canvas, 'low');
+    staticData = buildStatic(track, quality);
+    statusElement.textContent = `WebGPU tidak tersedia, menggunakan WebGL2: ${error.message}`;
+  }
+  attachPointer();
+  requestAnimationFrame(frame);
+}
+
+init().catch((error) => {
+  statusElement.textContent = `Gagal memulai game: ${error.message}`;
+});
