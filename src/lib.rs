@@ -38,14 +38,14 @@ pub const S_ROLL: usize = 17;
 pub const S_SHIFT: usize = 18;
 
 const TAU: f32 = 2.0 * PI;
-const MASS: f32 = 1500.0;
-const INERTIA: f32 = 2600.0;
+const MASS: f32 = 1800.0;
+const INERTIA: f32 = 3400.0;
 const AXLE_A: f32 = 1.3;
 const AXLE_B: f32 = 1.4;
 const WHEEL_RADIUS: f32 = 0.32;
 const FINAL_DRIVE: f32 = 3.4;
 const GRAVITY: f32 = 9.81;
-const MU: f32 = 1.2;
+const MU: f32 = 1.45;
 const GEAR_RATIOS: [f32; 6] = [3.4, 2.2, 1.6, 1.25, 1.0, 0.72];
 
 #[repr(C)]
@@ -203,9 +203,9 @@ impl Simulation {
         } else {
             0.0
         };
-        let max_steer = 0.55 / (1.0 + s[S_U].abs() * 0.035);
+        let max_steer = 0.48 / (1.0 + s[S_U].abs() * 0.065);
         let steer_target = steer_input * max_steer;
-        s[S_STEER] += (steer_target - s[S_STEER]) * (dt * 7.0).min(1.0);
+        s[S_STEER] += (steer_target - s[S_STEER]) * (dt * 5.0).min(1.0);
         if (input & INPUT_SHIFT_UP) != 0 && s[S_SHIFT] <= 0.0 {
             if s[S_GEAR] < 0.0 {
                 s[S_GEAR] = 1.0;
@@ -273,7 +273,7 @@ impl Simulation {
         }
         s[S_RPM] += (target_rpm - s[S_RPM]) * (dt * 10.0).min(1.0);
         s[S_RPM] = s[S_RPM].clamp(800.0, 7000.0);
-        let torque = torque_curve(s[S_RPM]);
+        let torque = torque_curve(s[S_RPM]) * 1.25;
         let mut drive = 0.0;
         if s[S_SHIFT] <= 0.0 && s[S_RPM] < 6500.0 {
             if gear > 0 {
@@ -294,7 +294,7 @@ impl Simulation {
         }
         brake_force = brake_force.min(MASS * s[S_U].abs() / dt);
         let slip = s[S_SLIP].clamp(0.0, 1.0);
-        let drag = 0.5 * 1.2 * 0.55 * s[S_U] * s[S_U].abs() * (1.0 - 0.35 * slip);
+        let drag = 0.5 * 1.2 * 0.42 * s[S_U] * s[S_U].abs() * (1.0 - 0.35 * slip);
         let rolling = (180.0 + if s[S_OFF_TRACK] > 0.5 { 700.0 } else { 0.0 }) * s[S_U].signum();
         let engine_brake = if !throttle && gear > 0 && s[S_U].abs() > 1.0 {
             450.0 * s[S_U].signum()
@@ -312,22 +312,28 @@ impl Simulation {
         let max_f = MU * fz_f;
         let max_r = MU * fz_r;
         let long_f = (drive.abs() * 0.35 + brake_force * 0.35).min(max_f * 0.95);
-        let long_r = (drive.abs() * 0.65 + brake_force * 0.65).min(max_r * 0.95);
+        let long_r = (drive.abs() * 0.45 + brake_force * 0.45).min(max_r * 0.95);
         let lat_cap_f = max_f * (1.0 - (long_f / max_f).powi(2)).sqrt().max(0.15);
         let lat_cap_r = max_r * (1.0 - (long_r / max_r).powi(2)).sqrt().max(0.15);
-        let fyf = (-120000.0 * alpha_f).clamp(-lat_cap_f, lat_cap_f) * low_speed;
-        let mut fyr = (-140000.0 * alpha_r).clamp(-lat_cap_r, lat_cap_r) * low_speed;
+        // Speed-sensitive grip: keeps the car planted at high speed so it no
+        // longer snaps into a drift, while still allowing deliberate slides.
+        let grip_boost = 1.0 + 0.22 * (s[S_U].abs() / 30.0).min(1.0);
+        let lat_cap_f = (lat_cap_f * grip_boost).min(max_f * 1.35);
+        let lat_cap_r = (lat_cap_r * grip_boost).min(max_r * 1.35);
+        let fyf = (-105000.0 * alpha_f).clamp(-lat_cap_f, lat_cap_f) * low_speed;
+        let mut fyr = (-125000.0 * alpha_r).clamp(-lat_cap_r, lat_cap_r) * low_speed;
         if handbrake {
-            fyr *= 0.55;
+            fyr *= 0.5;
         }
         let u_dot = fx / MASS + s[S_V] * s[S_R];
         let v_dot = (fyf * s[S_STEER].cos() + fyr) / MASS - s[S_U] * s[S_R];
-        let r_dot = (AXLE_A * fyf * s[S_STEER].cos() - AXLE_B * fyr) / INERTIA - s[S_R] * 0.6;
+        let r_dot = (AXLE_A * fyf * s[S_STEER].cos() - AXLE_B * fyr) / INERTIA
+            - s[S_R] * (0.85 + 0.006 * s[S_U].abs());
         s[S_U] += u_dot * dt;
         s[S_V] += v_dot * dt;
         s[S_R] += r_dot * dt;
-        if s[S_U].abs() > 95.0 {
-            s[S_U] = 95.0 * s[S_U].signum();
+        if s[S_U].abs() > 88.0 {
+            s[S_U] = 88.0 * s[S_U].signum();
         }
         if !throttle && !brake && s[S_U].abs() < 0.05 {
             s[S_U] = 0.0;
