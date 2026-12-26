@@ -170,8 +170,8 @@ export function buildCarMeshes() {
 
 export function dynamicCapacity(carMeshes) {
   let size = 0;
-  for (let i = 1; i < carMeshes.length; i++) {
-    size += carMeshes[i].length;
+  for (const mesh of carMeshes) {
+    size += mesh.length;
   }
   return new Float32Array(size);
 }

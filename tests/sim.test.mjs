@@ -38,6 +38,29 @@ test('throttle accelerates the player', async () => {
   assert.ok(read()[0][3] > 10);
 });
 
+test('steering input turns in the requested direction', async () => {
+  const right = await createSimulation();
+  const left = await createSimulation();
+  const rightYaw = right.read()[0][2];
+  const leftYaw = left.read()[0][2];
+  for (let i = 0; i < 60; i++) {
+    right.exports.lp_step(1 / 60, 1 | 8);
+    left.exports.lp_step(1 / 60, 1 | 4);
+  }
+  assert.ok(right.read()[0][2] < rightYaw);
+  assert.ok(left.read()[0][2] > leftYaw);
+});
+
+test('player transmission remains manual at high rpm', async () => {
+  const { exports, read } = await createSimulation();
+  for (let i = 0; i < 300; i++) {
+    exports.lp_step(1 / 60, 1);
+  }
+  const player = read()[0];
+  assert.equal(player[8], 1);
+  assert.ok(player[7] > 6000);
+});
+
 test('reset restores initial state', async () => {
   const { exports, read } = await createSimulation();
   for (let i = 0; i < 60; i++) {

@@ -45,6 +45,7 @@ let staticData;
 let dynamicData;
 let renderer;
 let quality = localStorage.getItem('lowpolly-quality') || 'low';
+let cameraMode = localStorage.getItem('lowpolly-camera') === 'first' ? 'first' : 'third';
 let paused = false;
 let edgeMask = 0;
 let accumulator = 0;
@@ -136,6 +137,13 @@ function resetRace() {
   edgeMask = 0;
 }
 
+function toggleCamera() {
+  cameraMode = cameraMode === 'third' ? 'first' : 'third';
+  localStorage.setItem('lowpolly-camera', cameraMode);
+  lookYaw = 0;
+  lookPitch = 0;
+}
+
 function lerpAngle(a, b, t) {
   let difference = b - a;
   while (difference > Math.PI) {
@@ -163,6 +171,12 @@ function updateRenderStates(alpha) {
     }
   }
   let offset = 0;
+  if (cameraMode === 'third') {
+    offset = writeCar(dynamicData, offset, carMeshes[0], renderStates[0]);
+  } else {
+    dynamicData.fill(0, 0, carMeshes[0].length);
+    offset = carMeshes[0].length;
+  }
   for (let car = 1; car < carMeshes.length; car++) {
     offset = writeCar(dynamicData, offset, carMeshes[car], renderStates[car]);
   }
@@ -219,10 +233,22 @@ function frame(now) {
   const player = renderStates[0];
   const yaw = player[2] + lookYaw;
   const pitch = lookPitch + player[16] * 0.5;
-  const cosPitch = Math.cos(pitch);
-  const forward = [Math.sin(yaw) * cosPitch, Math.sin(pitch), Math.cos(yaw) * cosPitch];
-  const eye = [player[0] + Math.sin(player[2]) * 0.15, 1.15, player[1] + Math.cos(player[2]) * 0.15];
-  const target = [eye[0] + forward[0], eye[1] + forward[1], eye[2] + forward[2]];
+  const viewPitch = cameraMode === 'third' ? Math.max(-0.55, Math.min(0.05, pitch - 0.16)) : pitch;
+  const cosPitch = Math.cos(viewPitch);
+  const forward = [Math.sin(yaw) * cosPitch, Math.sin(viewPitch), Math.cos(yaw) * cosPitch];
+  let eye;
+  let target;
+  if (cameraMode === 'third') {
+    target = [player[0], 0.9, player[1]];
+    eye = [
+      target[0] - forward[0] * 6.5,
+      Math.max(0.6, target[1] - forward[1] * 6.5),
+      target[2] - forward[2] * 6.5
+    ];
+  } else {
+    eye = [player[0] + Math.sin(player[2]) * 0.15, 1.15, player[1] + Math.cos(player[2]) * 0.15];
+    target = [eye[0] + forward[0], eye[1] + forward[1], eye[2] + forward[2]];
+  }
   const fov = (75 + Math.min(15, Math.abs(player[3]) * 0.18)) * Math.PI / 180;
   const aspect = Math.max(0.1, canvas.clientWidth / Math.max(1, canvas.clientHeight));
   const projection = perspective(fov, aspect, 0.1, 600);
@@ -282,6 +308,10 @@ window.addEventListener('keydown', (event) => {
   if (event.code === 'KeyG') {
     event.preventDefault();
     changeQuality(quality === 'low' ? 'high' : 'low');
+  }
+  if (event.code === 'KeyC') {
+    event.preventDefault();
+    toggleCamera();
   }
 });
 

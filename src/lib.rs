@@ -38,15 +38,15 @@ pub const S_ROLL: usize = 17;
 pub const S_SHIFT: usize = 18;
 
 const TAU: f32 = 2.0 * PI;
-const MASS: f32 = 1200.0;
-const INERTIA: f32 = 1800.0;
+const MASS: f32 = 1500.0;
+const INERTIA: f32 = 2600.0;
 const AXLE_A: f32 = 1.3;
 const AXLE_B: f32 = 1.4;
 const WHEEL_RADIUS: f32 = 0.32;
-const FINAL_DRIVE: f32 = 3.7;
+const FINAL_DRIVE: f32 = 3.4;
 const GRAVITY: f32 = 9.81;
-const MU: f32 = 1.25;
-const GEAR_RATIOS: [f32; 6] = [3.4, 2.2, 1.6, 1.25, 1.0, 0.82];
+const MU: f32 = 1.2;
+const GEAR_RATIOS: [f32; 6] = [3.4, 2.2, 1.6, 1.25, 1.0, 0.72];
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -197,52 +197,65 @@ impl Simulation {
         let throttle_f = if throttle { 1.0 } else { 0.0 };
         let brake_f = if brake { 1.0 } else { 0.0 };
         let steer_input = if (input & INPUT_RIGHT) != 0 {
-            1.0
-        } else if (input & INPUT_LEFT) != 0 {
             -1.0
+        } else if (input & INPUT_LEFT) != 0 {
+            1.0
         } else {
             0.0
         };
         let max_steer = 0.55 / (1.0 + s[S_U].abs() * 0.035);
         let steer_target = steer_input * max_steer;
-        s[S_STEER] += (steer_target - s[S_STEER]) * (dt * 8.0).min(1.0);
-        if (input & INPUT_SHIFT_UP) != 0 && s[S_SHIFT] <= 0.0 && s[S_GEAR] > 0.0 && (s[S_GEAR] as i32) < 6 {
-            s[S_GEAR] += 1.0;
-            s[S_SHIFT] = 0.18;
-        }
-        if (input & INPUT_SHIFT_DOWN) != 0 && s[S_SHIFT] <= 0.0 && s[S_GEAR] > 1.0 {
-            s[S_GEAR] -= 1.0;
-            s[S_SHIFT] = 0.18;
-        }
-        if s[S_GEAR] > 0.0 && brake && !throttle && s[S_U].abs() < 0.6 {
-            reverse_timer += dt;
-            if reverse_timer > 0.55 {
-                s[S_GEAR] = -1.0;
-                s[S_SHIFT] = 0.25;
-                reverse_timer = 0.0;
-            }
-        } else if s[S_GEAR] > 0.0 {
-            reverse_timer = 0.0;
-        }
-        if s[S_GEAR] < 0.0 && throttle {
-            reverse_timer += dt;
-            if reverse_timer > 0.35 {
+        s[S_STEER] += (steer_target - s[S_STEER]) * (dt * 7.0).min(1.0);
+        if (input & INPUT_SHIFT_UP) != 0 && s[S_SHIFT] <= 0.0 {
+            if s[S_GEAR] < 0.0 {
                 s[S_GEAR] = 1.0;
-                s[S_SHIFT] = 0.25;
-                reverse_timer = 0.0;
-            }
-        } else if s[S_GEAR] < 0.0 {
-            reverse_timer = 0.0;
-        }
-        let gear = s[S_GEAR] as i32;
-        if s[S_SHIFT] <= 0.0 && gear > 0 {
-            if s[S_RPM] > 6200.0 && gear < 6 {
+                s[S_SHIFT] = 0.18;
+            } else if s[S_GEAR] > 0.0 && (s[S_GEAR] as i32) < 6 {
                 s[S_GEAR] += 1.0;
                 s[S_SHIFT] = 0.18;
-            } else if s[S_RPM] < 2100.0 && gear > 1 {
-                s[S_GEAR] -= 1.0;
-                s[S_SHIFT] = 0.18;
             }
+        }
+        if (input & INPUT_SHIFT_DOWN) != 0 && s[S_SHIFT] <= 0.0 && s[S_GEAR] >= 1.0 {
+            if s[S_GEAR] > 1.0 {
+                s[S_GEAR] -= 1.0;
+            } else {
+                s[S_GEAR] = -1.0;
+            }
+            s[S_SHIFT] = 0.18;
+        }
+        if index != 0 {
+            if s[S_GEAR] > 0.0 && brake && !throttle && s[S_U].abs() < 0.6 {
+                reverse_timer += dt;
+                if reverse_timer > 0.55 {
+                    s[S_GEAR] = -1.0;
+                    s[S_SHIFT] = 0.25;
+                    reverse_timer = 0.0;
+                }
+            } else if s[S_GEAR] > 0.0 {
+                reverse_timer = 0.0;
+            }
+            if s[S_GEAR] < 0.0 && throttle {
+                reverse_timer += dt;
+                if reverse_timer > 0.35 {
+                    s[S_GEAR] = 1.0;
+                    s[S_SHIFT] = 0.25;
+                    reverse_timer = 0.0;
+                }
+            } else if s[S_GEAR] < 0.0 {
+                reverse_timer = 0.0;
+            }
+            let gear = s[S_GEAR] as i32;
+            if s[S_SHIFT] <= 0.0 && gear > 0 {
+                if s[S_RPM] > 6200.0 && gear < 6 {
+                    s[S_GEAR] += 1.0;
+                    s[S_SHIFT] = 0.18;
+                } else if s[S_RPM] < 2100.0 && gear > 1 {
+                    s[S_GEAR] -= 1.0;
+                    s[S_SHIFT] = 0.18;
+                }
+            }
+        } else {
+            reverse_timer = 0.0;
         }
         let gear = s[S_GEAR] as i32;
         let ratio = if gear > 0 {
@@ -281,10 +294,10 @@ impl Simulation {
         }
         brake_force = brake_force.min(MASS * s[S_U].abs() / dt);
         let slip = s[S_SLIP].clamp(0.0, 1.0);
-        let drag = 0.5 * 1.2 * 0.65 * s[S_U] * s[S_U].abs() * (1.0 - 0.35 * slip);
-        let rolling = (140.0 + if s[S_OFF_TRACK] > 0.5 { 450.0 } else { 0.0 }) * s[S_U].signum();
+        let drag = 0.5 * 1.2 * 0.55 * s[S_U] * s[S_U].abs() * (1.0 - 0.35 * slip);
+        let rolling = (180.0 + if s[S_OFF_TRACK] > 0.5 { 700.0 } else { 0.0 }) * s[S_U].signum();
         let engine_brake = if !throttle && gear > 0 && s[S_U].abs() > 1.0 {
-            350.0 * s[S_U].signum()
+            450.0 * s[S_U].signum()
         } else {
             0.0
         };
@@ -327,8 +340,8 @@ impl Simulation {
         s[S_Z] += (cy * s[S_U] - sy * s[S_V]) * dt;
         s[S_THROTTLE] = throttle_f;
         s[S_BRAKE] = brake_f;
-        s[S_PITCH] = (-u_dot * 0.008).clamp(-0.08, 0.08);
-        s[S_ROLL] = (v_dot * 0.012).clamp(-0.12, 0.12);
+        s[S_PITCH] = (-u_dot * 0.010).clamp(-0.09, 0.09);
+        s[S_ROLL] = (v_dot * 0.016).clamp(-0.14, 0.14);
         s[S_SHIFT] = (s[S_SHIFT] - dt).max(0.0);
         self.cars[index].state = s;
         self.cars[index].reverse_timer = reverse_timer;
@@ -354,9 +367,9 @@ impl Simulation {
         error -= lateral * 0.035;
         let mut input = 0;
         if error > 0.01 {
-            input |= INPUT_RIGHT;
-        } else if error < -0.01 {
             input |= INPUT_LEFT;
+        } else if error < -0.01 {
+            input |= INPUT_RIGHT;
         }
         let ahead = &self.track[(car.track_index + 20) % TRACK_SAMPLES];
         let dot = (current.tx * ahead.tx + current.tz * ahead.tz).clamp(-1.0, 1.0);
@@ -453,26 +466,6 @@ impl Simulation {
         let dz = self.cars[index].state[S_Z] - sample.z;
         let along = dx * sample.tx + dz * sample.tz;
         let lateral = dx * sample.nx + dz * sample.nz;
-        let barrier = TRACK_HALF_WIDTH + 3.0;
-        if lateral.abs() > barrier {
-            let clamped = lateral.signum() * barrier;
-            let mut state = self.cars[index].state;
-            state[S_X] = sample.x + sample.tx * along + sample.nx * clamped;
-            state[S_Z] = sample.z + sample.tz * along + sample.nz * clamped;
-            let sy = state[S_YAW].sin();
-            let cy = state[S_YAW].cos();
-            let mut world_x = sy * state[S_U] + cy * state[S_V];
-            let mut world_z = cy * state[S_U] - sy * state[S_V];
-            let normal_speed = world_x * sample.nx + world_z * sample.nz;
-            if normal_speed * lateral.signum() > 0.0 {
-                world_x -= sample.nx * normal_speed * 1.1;
-                world_z -= sample.nz * normal_speed * 1.1;
-            }
-            state[S_U] = (world_x * sy + world_z * cy) * 0.96;
-            state[S_V] = (world_x * cy - world_z * sy) * 0.65;
-            state[S_R] *= 0.7;
-            self.cars[index].state = state;
-        }
         let mut progress = sample.s + along;
         if progress < 0.0 {
             progress += self.track_length;
@@ -499,7 +492,7 @@ impl Simulation {
 
 fn torque_curve(rpm: f32) -> f32 {
     let x = (rpm / 7000.0).clamp(0.0, 1.0);
-    320.0 * (0.45 + 1.2 * x - 0.65 * x * x).clamp(0.2, 1.0)
+    400.0 * (0.45 + 1.2 * x - 0.65 * x * x).clamp(0.2, 1.0)
 }
 
 static mut SIM: MaybeUninit<Simulation> = MaybeUninit::uninit();
@@ -590,22 +583,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accelerates_and_shifts() {
+    fn accelerates_without_auto_shift() {
         let mut sim = Simulation::new();
         for _ in 0..180 {
             sim.step(1.0 / 60.0, INPUT_THROTTLE);
         }
         let state = sim.car_state(0);
         assert!(state[S_U] > 10.0);
-        assert!(state[S_GEAR] >= 1.0);
+        assert_eq!(state[S_GEAR], 1.0);
     }
 
     #[test]
-    fn shifts_at_high_rpm() {
+    fn does_not_auto_shift_at_high_rpm() {
         let mut sim = Simulation::new();
         sim.cars[0].state[S_RPM] = 6300.0;
         sim.step(1.0 / 60.0, INPUT_THROTTLE);
+        assert_eq!(sim.car_state(0)[S_GEAR], 1.0);
+    }
+
+    #[test]
+    fn manual_shifting_includes_reverse() {
+        let mut sim = Simulation::new();
+        sim.step(1.0 / 60.0, INPUT_SHIFT_UP);
         assert_eq!(sim.car_state(0)[S_GEAR], 2.0);
+        sim.cars[0].state[S_SHIFT] = 0.0;
+        sim.step(1.0 / 60.0, INPUT_SHIFT_DOWN);
+        assert_eq!(sim.car_state(0)[S_GEAR], 1.0);
+        sim.cars[0].state[S_SHIFT] = 0.0;
+        sim.step(1.0 / 60.0, INPUT_SHIFT_DOWN);
+        assert_eq!(sim.car_state(0)[S_GEAR], -1.0);
+        sim.cars[0].state[S_SHIFT] = 0.0;
+        sim.step(1.0 / 60.0, INPUT_SHIFT_UP);
+        assert_eq!(sim.car_state(0)[S_GEAR], 1.0);
+    }
+
+    #[test]
+    fn steering_matches_input_direction() {
+        let mut right = Simulation::new();
+        let mut left = Simulation::new();
+        let right_yaw = right.car_state(0)[S_YAW];
+        let left_yaw = left.car_state(0)[S_YAW];
+        for _ in 0..60 {
+            right.step(1.0 / 60.0, INPUT_THROTTLE | INPUT_RIGHT);
+            left.step(1.0 / 60.0, INPUT_THROTTLE | INPUT_LEFT);
+        }
+        assert!(right.car_state(0)[S_YAW] < right_yaw);
+        assert!(left.car_state(0)[S_YAW] > left_yaw);
+    }
+
+    #[test]
+    fn off_track_position_is_not_clamped() {
+        let mut sim = Simulation::new();
+        let sample = sim.track[0];
+        let lateral = TRACK_HALF_WIDTH + 5.0;
+        let x = sample.x + sample.nx * lateral;
+        let z = sample.z + sample.nz * lateral;
+        sim.cars[0].state[S_X] = x;
+        sim.cars[0].state[S_Z] = z;
+        sim.update_track(0);
+        assert!((sim.car_state(0)[S_X] - x).abs() < 0.001);
+        assert!((sim.car_state(0)[S_Z] - z).abs() < 0.001);
     }
 
     #[test]
