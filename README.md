@@ -4,22 +4,23 @@ Prototype arcade racer low-poly dengan simulasi Rust yang dikompilasi ke WebAsse
 
 ## Fitur
 
-- Bicycle-model vehicle physics dengan grip lateral, drag, rolling resistance, dan track barriers.
-- Automatic 6-speed transmission, reverse, rev limiter, engine braking, dan manual shift.
+- Bicycle-model vehicle physics dengan grip lateral, drag, rolling resistance, dan off-track resistance.
+- Manual 6-speed transmission dengan reverse, rev limiter, dan engine braking.
 - Slipstream berbasis jarak dan sudut antar mobil.
-- Tiga mobil AI serta collisions arcade.
-- First-person camera dengan mouse look dan speed FOV.
+- Tiga mobil AI serta car-to-car collisions.
+- First- dan third-person camera dengan mouse look dan speed FOV.
 - Track spline, curbs, start line, trees, dan low-poly cars.
 - WebGL2 untuk mode Low dan WebGPU untuk mode High dengan lighting, specular, dan fog.
 
 ## Kontrol
 
 - `W` / `↑`: throttle
-- `S` / `↓`: brake dan reverse
+- `S` / `↓`: brake; di gear R menjadi throttle reverse
 - `A D` / `← →`: steering
 - `Space`: handbrake
-- `Q` / `E`: downshift / upshift
-- Drag mouse: first-person look
+- `Q` / `E`: downshift / upshift, termasuk masuk dan keluar reverse
+- `C`: toggle first-person / third-person camera
+- Drag mouse: camera look
 - `P`: pause
 - `R`: reset
 - `G`: toggle WebGL2 / WebGPU
