@@ -2,7 +2,7 @@ import { perspective, lookAt, multiply } from './math.js';
 import { readTrack, buildStatic, buildCarMeshes, dynamicCapacity, writeCar } from './geometry.js';
 import { createRenderer } from './renderer.js';
 
-const STATE_FLOATS = 20;
+const STATE_FLOATS = 27;
 const STEP = 1 / 60;
 const KEY_INPUTS = {
   KeyW: 1,
@@ -27,6 +27,12 @@ const timeElement = document.getElementById('time');
 const lastLapElement = document.getElementById('last-lap');
 const bestLapElement = document.getElementById('best-lap');
 const slipElement = document.getElementById('slipstream');
+const dmgBodyElement = document.getElementById('dmg-body');
+const dmgTireElement = document.getElementById('dmg-tire');
+const dmgSuspElement = document.getElementById('dmg-susp');
+const dmgDoorElement = document.getElementById('dmg-door');
+const dmgGlassElement = document.getElementById('dmg-glass');
+const mudElement = document.getElementById('mud');
 const graphicsElement = document.getElementById('graphics');
 const statusElement = document.getElementById('status');
 
@@ -171,14 +177,26 @@ function updateRenderStates(alpha) {
     }
   }
   let offset = 0;
-  if (cameraMode === 'third') {
-    offset = writeCar(dynamicData, offset, carMeshes[0], renderStates[0]);
-  } else {
-    dynamicData.fill(0, 0, carMeshes[0].length);
-    offset = carMeshes[0].length;
-  }
-  for (let car = 1; car < carMeshes.length; car++) {
-    offset = writeCar(dynamicData, offset, carMeshes[car], renderStates[car]);
+  for (let car = 0; car < carMeshes.length; car++) {
+    const carDef = carMeshes[car];
+    const st = renderStates[car];
+    if (cameraMode === 'first' && car === 0) {
+      for (const part of carDef.parts) {
+        offset += part.mesh.length;
+      }
+      continue;
+    }
+    const damage = {
+      body: st[21] || 0,
+      tire: st[22] || 0,
+      susp: st[23] || 0,
+      door: st[24] || 0,
+      glass: st[25] || 0,
+      mud: st[20] || 0
+    };
+    for (const part of carDef.parts) {
+      offset = writeCar(dynamicData, offset, carDef, st, part, damage);
+    }
   }
 }
 
@@ -205,6 +223,13 @@ function updateHud(now) {
   lastLapElement.textContent = formatTime(exports.lp_last_lap());
   bestLapElement.textContent = formatTime(exports.lp_best_lap());
   slipElement.textContent = player[9] > 0.05 ? `Slipstream ${Math.round(player[9] * 100)}%` : '';
+  const pct = (v) => `${Math.round((v || 0) * 100)}%`;
+  dmgBodyElement.textContent = pct(player[21]);
+  dmgTireElement.textContent = pct(player[22]);
+  dmgSuspElement.textContent = pct(player[23]);
+  dmgDoorElement.textContent = pct(player[24]);
+  dmgGlassElement.textContent = pct(player[25]);
+  mudElement.textContent = pct(player[20]);
   graphicsElement.textContent = quality === 'high' ? 'High · WebGPU' : 'Low · WebGL2';
 }
 
@@ -250,6 +275,13 @@ function frame(now) {
     target = [eye[0] + forward[0], eye[1] + forward[1], eye[2] + forward[2]];
   }
   const fov = (75 + Math.min(15, Math.abs(player[3]) * 0.18)) * Math.PI / 180;
+  // Camera shake on impacts, decays with the physics flash.
+  const shake = Math.min(0.4, player[26] || 0) * 0.5;
+  if (shake > 0.001) {
+    eye[0] += (Math.random() - 0.5) * shake;
+    eye[1] += (Math.random() - 0.5) * shake * 0.6;
+    eye[2] += (Math.random() - 0.5) * shake;
+  }
   const aspect = Math.max(0.1, canvas.clientWidth / Math.max(1, canvas.clientHeight));
   const projection = perspective(fov, aspect, 0.1, 600);
   const view = lookAt(eye, target, [0, 1, 0]);
