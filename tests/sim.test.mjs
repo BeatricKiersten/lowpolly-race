@@ -11,7 +11,7 @@ async function createSimulation() {
   exports.lp_init();
   const memory = new Float32Array(exports.memory.buffer, exports.lp_state_ptr(), exports.lp_car_count() * exports.lp_state_stride());
   const stride = exports.lp_state_stride();
-  const fields = 27;
+  const fields = 30;
   const read = () => {
     const states = [];
     for (let car = 0; car < exports.lp_car_count(); car++) {
@@ -22,11 +22,11 @@ async function createSimulation() {
   return { exports, read };
 }
 
-test('exports track and four cars', async () => {
+test('exports track and seven cars', async () => {
   const { exports } = await createSimulation();
-  assert.equal(exports.lp_car_count(), 4);
+  assert.equal(exports.lp_car_count(), 7);
   assert.equal(exports.lp_track_count(), 256);
-  assert.equal(exports.lp_track_stride(), 7);
+  assert.equal(exports.lp_track_stride(), 8);
   assert.ok(exports.lp_track_length() > 500);
 });
 

@@ -1,9 +1,9 @@
 import { perspective, lookAt, multiply } from './math.js';
-import { readTrack, buildStatic, buildCarMeshes, dynamicCapacity, writeCar } from './geometry.js';
+import { readTrack, readObstacles, buildStatic, buildCarMeshes, dynamicCapacity, writeCar } from './geometry.js';
 import { createRenderer } from './renderer.js';
-import { createPlayerCar } from './car_model.js';
+import { createCarFleet } from './car_model.js';
 
-const STATE_FLOATS = 27;
+const STATE_FLOATS = 30;
 const STEP = 1 / 60;
 const KEY_INPUTS = {
   KeyW: 1,
@@ -22,7 +22,7 @@ const KEY_INPUTS = {
 let canvas = document.getElementById('game-canvas');
 let playerCar = null;
 try {
-  playerCar = createPlayerCar(document.getElementById('car-canvas'));
+  playerCar = createCarFleet(document.getElementById('car-canvas'), 7);
 } catch (error) {
   console.warn('Model mobil detail tidak aktif:', error);
 }
@@ -53,6 +53,7 @@ let currentState;
 let previousState;
 let renderStates;
 let track;
+let obstacles = [];
 let carMeshes;
 let staticData;
 let dynamicData;
@@ -62,6 +63,7 @@ let cameraMode = localStorage.getItem('lowpolly-camera') === 'first' ? 'first' :
 let paused = false;
 let edgeMask = 0;
 let accumulator = 0;
+let cameraY = 0;
 let lastFrame = performance.now();
 let lastHud = 0;
 let lookYaw = 0;
@@ -91,6 +93,10 @@ function refreshViews() {
   const trackStride = exports.lp_track_stride();
   stateView = new Float32Array(memory.buffer, exports.lp_state_ptr(), carCount * stateMemoryStride);
   trackView = new Float32Array(memory.buffer, exports.lp_track_ptr(), trackCount * trackStride);
+  const obstacleCount = exports.lp_obstacle_count();
+  const obstacleStride = exports.lp_obstacle_stride();
+  const obstacleView = new Float32Array(memory.buffer, exports.lp_obstacle_ptr(), obstacleCount * obstacleStride);
+  obstacles = readObstacles(obstacleView.slice(), obstacleCount, obstacleStride);
 }
 
 function copyStates(destination) {
@@ -147,6 +153,7 @@ function resetRace() {
   copyStates(currentState);
   previousState.set(currentState);
   accumulator = 0;
+  cameraY = currentState[27] || 0;
   edgeMask = 0;
 }
 
@@ -187,7 +194,8 @@ function updateRenderStates(alpha) {
   for (let car = 0; car < carMeshes.length; car++) {
     const carDef = carMeshes[car];
     const st = renderStates[car];
-    if ((cameraMode === 'first' && car === 0) || (car === 0 && playerCar && playerCar.ready)) {
+    if ((cameraMode === 'first' && car === 0) ||
+        (playerCar && playerCar.ready && car < playerCar.detailedCount)) {
       for (const part of carDef.parts) {
         dynamicData.fill(0, offset, offset + part.mesh.length);
         offset += part.mesh.length;
@@ -265,22 +273,25 @@ function frame(now) {
   const alpha = Math.min(1, accumulator / STEP);
   updateRenderStates(alpha);
   const player = renderStates[0];
+  const roadY = player[27] || 0;
+  const grade = player[28] || 0;
+  cameraY += (roadY - cameraY) * Math.min(1, delta * 9);
   const yaw = player[2] + lookYaw;
-  const pitch = lookPitch + player[16] * 0.5;
-  const viewPitch = cameraMode === 'third' ? Math.max(-0.55, Math.min(0.05, pitch - 0.16)) : pitch;
+  const pitch = lookPitch + player[16] * 0.5 + grade * 0.35;
+  const viewPitch = cameraMode === 'third' ? Math.max(-0.55, Math.min(0.3, pitch - 0.16)) : pitch;
   const cosPitch = Math.cos(viewPitch);
   const forward = [Math.sin(yaw) * cosPitch, Math.sin(viewPitch), Math.cos(yaw) * cosPitch];
   let eye;
   let target;
   if (cameraMode === 'third') {
-    target = [player[0], 0.9, player[1]];
+    target = [player[0], 0.9 + cameraY, player[1]];
     eye = [
       target[0] - forward[0] * 6.5,
-      Math.max(0.6, target[1] - forward[1] * 6.5),
+      Math.max(cameraY + 0.55, target[1] - forward[1] * 6.5),
       target[2] - forward[2] * 6.5
     ];
   } else {
-    eye = [player[0] + Math.sin(player[2]) * 0.15, 1.15, player[1] + Math.cos(player[2]) * 0.15];
+    eye = [player[0] + Math.sin(player[2]) * 0.15, 1.15 + roadY, player[1] + Math.cos(player[2]) * 0.15];
     target = [eye[0] + forward[0], eye[1] + forward[1], eye[2] + forward[2]];
   }
   const fov = (75 + Math.min(15, Math.abs(player[3]) * 0.18)) * Math.PI / 180;
@@ -292,12 +303,12 @@ function frame(now) {
     eye[2] += (Math.random() - 0.5) * shake;
   }
   const aspect = Math.max(0.1, canvas.clientWidth / Math.max(1, canvas.clientHeight));
-  const projection = perspective(fov, aspect, 0.1, 600);
+  const projection = perspective(fov, aspect, 0.1, 900);
   const view = lookAt(eye, target, [0, 1, 0]);
   const viewProj = multiply(projection, view);
   renderer.render(staticData, dynamicData, viewProj, eye, 80, 450);
   if (playerCar) {
-    playerCar.update(player, delta, cameraMode === 'third');
+    playerCar.update(renderStates, delta, cameraMode);
     playerCar.render(eye, target, fov, aspect, canvas.clientWidth, canvas.clientHeight);
   }
   updateHud(now);
@@ -312,7 +323,7 @@ async function changeQuality(next) {
   const nextCanvas = canvas.cloneNode(false);
   try {
     const nextRenderer = await createRenderer(nextCanvas, next);
-    const nextStatic = buildStatic(track, next);
+    const nextStatic = buildStatic(track, next, obstacles);
     const previousRenderer = renderer;
     renderer = nextRenderer;
     staticData = nextStatic;
@@ -386,7 +397,7 @@ async function init() {
   previousState = new Float32Array(carCount * STATE_FLOATS);
   copyStates(currentState);
   previousState.set(currentState);
-  staticData = buildStatic(track, quality);
+  staticData = buildStatic(track, quality, obstacles);
   try {
     renderer = await createRenderer(canvas, quality);
   } catch (error) {
@@ -397,7 +408,7 @@ async function init() {
     localStorage.setItem('lowpolly-quality', quality);
     replaceCanvas();
     renderer = await createRenderer(canvas, 'low');
-    staticData = buildStatic(track, quality);
+    staticData = buildStatic(track, quality, obstacles);
     statusElement.textContent = `WebGPU tidak tersedia, menggunakan WebGL2: ${error.message}`;
   }
   attachPointer();

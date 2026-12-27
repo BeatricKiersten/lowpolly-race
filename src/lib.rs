@@ -3,11 +3,14 @@
 use core::f32::consts::PI;
 use core::mem::MaybeUninit;
 
-pub const MAX_CARS: usize = 4;
-pub const STATE_FLOATS: usize = 27;
+pub const MAX_CARS: usize = 7;
+pub const STATE_FLOATS: usize = 30;
 pub const TRACK_SAMPLES: usize = 256;
-pub const TRACK_FLOATS: usize = 7;
+pub const TRACK_FLOATS: usize = 8;
 pub const TRACK_HALF_WIDTH: f32 = 7.0;
+pub const MAX_OBSTACLES: usize = 48;
+const JUMP_A_S: f32 = 0.27;
+const JUMP_B_S: f32 = 0.63;
 
 pub const INPUT_THROTTLE: u32 = 1;
 pub const INPUT_BRAKE: u32 = 2;
@@ -44,6 +47,9 @@ pub const S_DMG_SUSP: usize = 23;
 pub const S_DMG_DOOR: usize = 24;
 pub const S_DMG_GLASS: usize = 25;
 pub const S_IMPACT: usize = 26;
+pub const S_Y: usize = 27;
+pub const S_GRADE: usize = 28;
+pub const S_AIR: usize = 29;
 
 const TAU: f32 = 2.0 * PI;
 const MASS: f32 = 1800.0;
@@ -70,6 +76,16 @@ pub struct TrackSample {
     pub nx: f32,
     pub nz: f32,
     pub s: f32,
+    pub y: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Obstacle {
+    s: f32,
+    lateral: f32,
+    radius: f32,
+    depth: f32,
 }
 
 #[repr(C)]
@@ -85,13 +101,48 @@ struct Car {
     roll_vel: f32,
     ai_steer: f32,
     rear_slip: f32,
+    y: f32,
+    vy: f32,
+    air: f32,
 }
 
 pub struct Simulation {
     cars: [Car; MAX_CARS],
     track: [TrackSample; TRACK_SAMPLES],
+    obstacles: [Obstacle; MAX_OBSTACLES],
+    obstacle_count: usize,
     track_length: f32,
     time: f32,
+}
+
+fn gauss(d: f32, sigma: f32) -> f32 {
+    (-(d * d) / (2.0 * sigma * sigma)).exp()
+}
+
+// Centreline elevation along the lap: rolling hills plus two sharp crests
+// that launch the car at speed.
+fn elevation_raw(s: f32, length: f32) -> f32 {
+    let phase = TAU * s / length;
+    // Keep the launch straight flat, then fade the hills in.
+    let ramp = ((s - 80.0) / 140.0).clamp(0.0, 1.0);
+    let window = ramp * ramp * (3.0 - 2.0 * ramp);
+    let base = window * (
+        5.0 * ((2.0 * phase).cos() - 1.0)
+        + 2.0 * ((3.0 * phase + 1.2).sin() - 1.2f32.sin())
+    );
+    let mut d1 = s - JUMP_A_S * length;
+    if d1 > length * 0.5 {
+        d1 -= length;
+    } else if d1 < -length * 0.5 {
+        d1 += length;
+    }
+    let mut d2 = s - JUMP_B_S * length;
+    if d2 > length * 0.5 {
+        d2 -= length;
+    } else if d2 < -length * 0.5 {
+        d2 += length;
+    }
+    base + 0.85 * gauss(d1, 6.5) + 0.65 * gauss(d2, 7.0)
 }
 
 impl Simulation {
@@ -104,11 +155,12 @@ impl Simulation {
             nx: 1.0,
             nz: 0.0,
             s: 0.0,
+            y: 0.0,
         }; TRACK_SAMPLES];
         for i in 0..TRACK_SAMPLES {
             let t = i as f32 / TRACK_SAMPLES as f32 * TAU;
-            track[i].x = 150.0 * t.sin() + 22.0 * (2.0 * t).sin();
-            track[i].z = 105.0 * t.cos() + 12.0 * (2.0 * t).cos();
+            track[i].x = 132.0 * t.sin() + 36.0 * (2.0 * t + 6.17).sin() + 16.0 * (3.0 * t + 4.29).sin();
+            track[i].z = 96.0 * t.cos() + 24.0 * (2.0 * t + 4.57).cos() + 10.0 * (3.0 * t + 6.26).sin();
         }
         for i in 0..TRACK_SAMPLES {
             let prev = (i + TRACK_SAMPLES - 1) % TRACK_SAMPLES;
@@ -129,6 +181,66 @@ impl Simulation {
             let dz = track[next].z - track[i].z;
             length += (dx * dx + dz * dz).sqrt();
         }
+        for i in 0..TRACK_SAMPLES {
+            track[i].y = elevation_raw(track[i].s, length);
+        }
+        // Potholes and mud mounds scattered along the stage. Deterministic
+        // pseudo-random layout so the renderer shows the exact same spots.
+        let mut obstacles = [Obstacle {
+            s: 0.0,
+            lateral: 0.0,
+            radius: 0.0,
+            depth: 0.0,
+        }; MAX_OBSTACLES];
+        let mut obstacle_count = 0usize;
+        let mut seed: u32 = 0x1357_9BDF;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 8) as f32) / 16_777_216.0
+        };
+        let mut attempts = 0usize;
+        while obstacle_count < 34 && attempts < 4000 {
+            attempts += 1;
+            let s_cand = (0.05 + 0.90 * rnd()) * length;
+            let lateral = (rnd() * 2.0 - 1.0) * 4.4;
+            let radius = 0.85 + rnd() * 0.65;
+            let bump = rnd() < 0.18;
+            let depth = if bump {
+                -(0.05 + rnd() * 0.06)
+            } else {
+                0.10 + rnd() * 0.15
+            };
+            let mut d1 = (s_cand - JUMP_A_S * length).abs();
+            if d1 > length * 0.5 {
+                d1 = length - d1;
+            }
+            let mut d2 = (s_cand - JUMP_B_S * length).abs();
+            if d2 > length * 0.5 {
+                d2 = length - d2;
+            }
+            let mut ok = s_cand > 170.0 && s_cand < length - 25.0 && d1 > 24.0 && d2 > 24.0;
+            if ok {
+                for k in 0..obstacle_count {
+                    let mut ds = (s_cand - obstacles[k].s).abs();
+                    if ds > length * 0.5 {
+                        ds = length - ds;
+                    }
+                    if ds < 13.0 {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                obstacles[obstacle_count] = Obstacle {
+                    s: s_cand,
+                    lateral,
+                    radius,
+                    depth,
+                };
+                obstacle_count += 1;
+            }
+        }
         let empty = Car {
             state: [0.0; STATE_FLOATS],
             track_index: 0,
@@ -140,10 +252,13 @@ impl Simulation {
             roll_vel: 0.0,
             ai_steer: 0.0,
             rear_slip: 0.0,
+            y: 0.0,
+            vy: 0.0,
+            air: 0.0,
         };
         let mut cars = [empty; MAX_CARS];
         for i in 0..MAX_CARS {
-            let index = (i * 8) % TRACK_SAMPLES;
+            let index = (i * 5) % TRACK_SAMPLES;
             let sample = track[index];
             let lateral = if i % 2 == 0 { -2.0 } else { 2.0 };
             let mut state = [0.0; STATE_FLOATS];
@@ -153,6 +268,7 @@ impl Simulation {
             state[S_RPM] = 1000.0;
             state[S_GEAR] = 1.0;
             state[S_PROGRESS] = sample.s;
+            state[S_Y] = sample.y;
             cars[i] = Car {
                 state,
                 track_index: index,
@@ -164,14 +280,88 @@ impl Simulation {
                 roll_vel: 0.0,
                 ai_steer: 0.0,
                 rear_slip: 0.0,
+                y: sample.y,
+                vy: 0.0,
+                air: 0.0,
             };
         }
         Self {
             cars,
             track,
+            obstacles,
+            obstacle_count,
             track_length: length,
             time: 0.0,
         }
+    }
+
+    fn elevation_at(&self, s: f32) -> f32 {
+        let s = s.rem_euclid(self.track_length);
+        let mut i = ((s / self.track_length) * TRACK_SAMPLES as f32) as usize;
+        if i >= TRACK_SAMPLES {
+            i = TRACK_SAMPLES - 1;
+        }
+        while i + 1 < TRACK_SAMPLES && self.track[i + 1].s <= s {
+            i += 1;
+        }
+        while i > 0 && self.track[i].s > s {
+            i -= 1;
+        }
+        let a = self.track[i];
+        let b = self.track[(i + 1) % TRACK_SAMPLES];
+        let seg = if i + 1 < TRACK_SAMPLES {
+            b.s - a.s
+        } else {
+            self.track_length - a.s
+        };
+        let t = ((s - a.s) / seg.max(0.0001)).clamp(0.0, 1.0);
+        a.y + (b.y - a.y) * t
+    }
+
+    fn ground_height(&self, x: f32, z: f32, hint: usize) -> f32 {
+        let mut best = hint;
+        let mut best_dist = f32::MAX;
+        for offset in -8..=8i32 {
+            let idx = (hint as i32 + offset).rem_euclid(TRACK_SAMPLES as i32) as usize;
+            let sample = self.track[idx];
+            let dx = x - sample.x;
+            let dz = z - sample.z;
+            let dist = dx * dx + dz * dz;
+            if dist < best_dist {
+                best_dist = dist;
+                best = idx;
+            }
+        }
+        let sample = self.track[best];
+        let dx = x - sample.x;
+        let dz = z - sample.z;
+        let along = dx * sample.tx + dz * sample.tz;
+        let lateral = dx * sample.nx + dz * sample.nz;
+        let mut s = sample.s + along;
+        if s < 0.0 {
+            s += self.track_length;
+        }
+        if s >= self.track_length {
+            s -= self.track_length;
+        }
+        let mut h = self.elevation_at(s);
+        for k in 0..self.obstacle_count {
+            let ob = self.obstacles[k];
+            let mut ds = (s - ob.s).abs();
+            if ds > self.track_length * 0.5 {
+                ds = self.track_length - ds;
+            }
+            if ds < ob.radius {
+                let dl = lateral - ob.lateral;
+                if dl.abs() < ob.radius {
+                    let r = (ds * ds + dl * dl).sqrt();
+                    if r < ob.radius {
+                        h -= ob.depth * 0.5 * (1.0 + (PI * r / ob.radius).cos());
+                    }
+                }
+            }
+        }
+        h
     }
 
     pub fn step(&mut self, dt: f32, player_input: u32) {
@@ -220,6 +410,8 @@ impl Simulation {
         let handbrake = (input & INPUT_HANDBRAKE) != 0;
         let throttle_f = if throttle { 1.0 } else { 0.0 };
         let brake_f = if brake { 1.0 } else { 0.0 };
+        // While airborne the tires are off the road: no drive, grip or brakes.
+        let grip = if self.cars[index].air > 0.5 { 0.0 } else { 1.0 };
         // Speed-sensitive steering clamp (bicycle model): a full-lock key
         // request must stay inside tire grip, otherwise both axles saturate
         // and the car walks sideways. delta <= 0.85 * L * mu * g / v^2.
@@ -320,6 +512,7 @@ impl Simulation {
                 drive = -brake_f * 3600.0;
             }
         }
+        drive *= grip;
         // Axial load transfer: full throttle unloads the front axle (nose
         // bites, tail goes light and rotates) and loads the rear axle.
         let transfer = (drive.abs() * 0.85 / wheelbase).clamp(-3500.0, 3500.0);
@@ -351,7 +544,7 @@ impl Simulation {
         let lock = (steer_abs / max_steer).min(1.0);
         let speed_factor = ((s[S_U] - 10.0) / 15.0).clamp(0.0, 1.0);
         let mut slip_target = 0.0;
-        if throttle && s[S_U] > 10.0 {
+        if throttle && s[S_U] > 10.0 && drive.abs() > 300.0 {
             slip_target = (speed_factor * lock * throttle_f * ai_scale * 0.25).clamp(0.0, 0.25);
         }
         // Countersteer (steer in the direction of the slip) restores rear
@@ -380,7 +573,7 @@ impl Simulation {
         if handbrake {
             brake_r += 5200.0;
         }
-        let brake_total = (brake_f_axle + brake_r).min(MASS * s[S_U].abs() / dt);
+        let brake_total = (brake_f_axle + brake_r).min(MASS * s[S_U].abs() / dt) * grip;
         let slip = s[S_SLIP].clamp(0.0, 1.0);
         let drag = 0.5 * 1.2 * 0.42 * s[S_U] * s[S_U].abs() * (1.0 - 0.35 * slip)
             + (260.0 * s[S_DMG_BODY] + 140.0 * s[S_DMG_DOOR]) * s[S_U].signum();
@@ -395,8 +588,9 @@ impl Simulation {
         };
         // Lateral scrub bleeds speed while drifting.
         let scrub = (MASS * GRAVITY * 0.28 * beta_now.abs()).min(4500.0) * s[S_U].signum();
-        let mut fx = drive - drag - rolling - engine_brake - scrub
-            - brake_total * s[S_U].signum();
+        let gravity_f = -MASS * GRAVITY * s[S_GRADE].sin() * grip;
+        let mut fx = drive - drag - (rolling + engine_brake + scrub) * grip
+            - brake_total * s[S_U].signum() + gravity_f;
         fx = fx.clamp(-14000.0, 14000.0);
         let slip_speed = s[S_U].abs().max(2.0);
         let alpha_f = (s[S_V] + AXLE_A * s[S_R]).atan2(slip_speed) - s[S_STEER];
@@ -411,15 +605,19 @@ impl Simulation {
         // Handbrake takes 75% of rear grip; power oversteer 55%.
         let grip_loss = if handbrake { 0.75 } else { 0.30 };
         let lat_cap_r = cap_r * (1.0 - grip_loss * rear_slip);
-        let fyf = -tire_curve_front(alpha_f) * lat_cap_f * low_speed;
-        let fyr = -tire_curve_rear(alpha_r) * lat_cap_r * low_speed;
+        let fyf = -tire_curve_front(alpha_f) * lat_cap_f * low_speed * grip;
+        let fyr = -tire_curve_rear(alpha_r) * lat_cap_r * low_speed * grip;
         let assist_active = index == 0 && !handbrake && rear_slip < 0.30 && s[S_U] > 4.0;
         let assist_grip = (mu_eff / MU).clamp(0.0, 1.0);
         let yaw_limit = grip_accel / speed.max(1.0);
         let yaw_target = (s[S_U] * s[S_STEER] / wheelbase * assist_grip)
             .clamp(-yaw_limit, yaw_limit);
         let yaw_assist = if assist_active { YAW_ASSIST * assist_grip } else { 0.0 };
-        let lateral_assist = if assist_active { LATERAL_ASSIST * assist_grip } else { 0.0 };
+        let lateral_assist = if assist_active && grip > 0.5 {
+            LATERAL_ASSIST * assist_grip
+        } else {
+            0.0
+        };
         let u_dot = fx / MASS + s[S_V] * s[S_R];
         let v_dot = (fyf * s[S_STEER].cos() + fyr) / MASS - s[S_U] * s[S_R]
             - s[S_V] * lateral_assist;
@@ -467,6 +665,66 @@ impl Simulation {
         roll_vel += ((roll_target - s[S_ROLL]) * 80.0 / susp_soft - roll_vel * 17.5) * dt;
         s[S_PITCH] = (s[S_PITCH] + pitch_vel * dt).clamp(-0.09, 0.09);
         s[S_ROLL] = (s[S_ROLL] + roll_vel * dt).clamp(-0.14, 0.14);
+        // Vertical motion: follow the road profile, launch off crests and
+        // land back on the road with a suspension kick.
+        let hint = self.cars[index].track_index;
+        let mut y = self.cars[index].y;
+        let mut vy = self.cars[index].vy;
+        let mut air = self.cars[index].air;
+        let h_here = self.ground_height(s[S_X], s[S_Z], hint);
+        let h_front = self.ground_height(s[S_X] + sy * 1.3, s[S_Z] + cy * 1.3, hint);
+        let h_rear = self.ground_height(s[S_X] - sy * 1.3, s[S_Z] - cy * 1.3, hint);
+        let slope = (h_front - h_rear) / 2.6;
+        let mut grade = slope.atan();
+        let speed_now = s[S_U].abs();
+        if air > 0.5 {
+            vy -= GRAVITY * dt;
+            y += vy * dt;
+            if y <= h_here {
+                let impact = (-vy).max(0.0);
+                y = h_here;
+                air = 0.0;
+                let scrub_k = 1.0 - (impact * 0.012).min(0.25);
+                s[S_U] *= scrub_k;
+                s[S_V] *= scrub_k;
+                s[S_IMPACT] = s[S_IMPACT].max((impact * 0.11).min(1.0));
+                if impact > 3.0 {
+                    pitch_vel -= impact * 0.02;
+                }
+                if impact > 6.0 {
+                    s[S_DMG_SUSP] = (s[S_DMG_SUSP] + (impact - 6.0) * 0.012).min(1.0);
+                    s[S_DMG_BODY] = (s[S_DMG_BODY] + (impact - 6.0) * 0.004).min(1.0);
+                }
+                vy = slope * s[S_U];
+                grade = slope.atan();
+            } else {
+                grade = (vy / speed_now.max(6.0)).atan();
+            }
+        } else {
+            let target_vy = slope * s[S_U];
+            vy += (target_vy - vy) * (22.0 * dt).min(1.0);
+            let y_ballistic = y + vy * dt - 0.5 * GRAVITY * dt * dt;
+            let on_road = s[S_OFF_TRACK] <= 0.5;
+            if on_road && y_ballistic > h_here + 0.012 && speed_now > 3.0 {
+                air = 1.0;
+                vy -= GRAVITY * dt;
+                y = y_ballistic;
+                grade = (vy / speed_now.max(6.0)).atan();
+            } else {
+                let dv = (h_here - y) / dt - target_vy;
+                if dv.abs() > 1.8 {
+                    pitch_vel += dv.clamp(-5.0, 5.0) * 0.012;
+                    s[S_IMPACT] = s[S_IMPACT].max((dv.abs() * 0.05).min(0.5));
+                }
+                y = h_here;
+            }
+        }
+        s[S_Y] = y;
+        s[S_GRADE] = grade;
+        s[S_AIR] = air;
+        self.cars[index].y = y;
+        self.cars[index].vy = vy;
+        self.cars[index].air = air;
         // Front suspension compression (0 = bottomed out, 1 = extended),
         // read by the renderer to squat the body.
         s[S_SUSP] = (0.5 + s[S_PITCH] * 4.0).clamp(0.0, 1.0);
@@ -790,6 +1048,21 @@ pub extern "C" fn lp_track_stride() -> i32 {
 #[no_mangle]
 pub extern "C" fn lp_track_length() -> f32 {
     unsafe { sim().track_length() }
+}
+
+#[no_mangle]
+pub extern "C" fn lp_obstacle_count() -> i32 {
+    unsafe { sim().obstacle_count as i32 }
+}
+
+#[no_mangle]
+pub extern "C" fn lp_obstacle_stride() -> i32 {
+    4
+}
+
+#[no_mangle]
+pub extern "C" fn lp_obstacle_ptr() -> *const f32 {
+    unsafe { sim().obstacles.as_ptr() as *const f32 }
 }
 
 #[no_mangle]
