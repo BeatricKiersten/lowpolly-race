@@ -1,6 +1,7 @@
 import { perspective, lookAt, multiply } from './math.js';
 import { readTrack, buildStatic, buildCarMeshes, dynamicCapacity, writeCar } from './geometry.js';
 import { createRenderer } from './renderer.js';
+import { createPlayerCar } from './car_model.js';
 
 const STATE_FLOATS = 27;
 const STEP = 1 / 60;
@@ -19,6 +20,12 @@ const KEY_INPUTS = {
 };
 
 let canvas = document.getElementById('game-canvas');
+let playerCar = null;
+try {
+  playerCar = createPlayerCar(document.getElementById('car-canvas'));
+} catch (error) {
+  console.warn('Model mobil detail tidak aktif:', error);
+}
 const speedElement = document.getElementById('speed');
 const rpmElement = document.getElementById('rpm');
 const gearElement = document.getElementById('gear');
@@ -180,8 +187,9 @@ function updateRenderStates(alpha) {
   for (let car = 0; car < carMeshes.length; car++) {
     const carDef = carMeshes[car];
     const st = renderStates[car];
-    if (cameraMode === 'first' && car === 0) {
+    if ((cameraMode === 'first' && car === 0) || (car === 0 && playerCar && playerCar.ready)) {
       for (const part of carDef.parts) {
+        dynamicData.fill(0, offset, offset + part.mesh.length);
         offset += part.mesh.length;
       }
       continue;
@@ -288,6 +296,10 @@ function frame(now) {
   const view = lookAt(eye, target, [0, 1, 0]);
   const viewProj = multiply(projection, view);
   renderer.render(staticData, dynamicData, viewProj, eye, 80, 450);
+  if (playerCar) {
+    playerCar.update(player, delta, cameraMode === 'third');
+    playerCar.render(eye, target, fov, aspect, canvas.clientWidth, canvas.clientHeight);
+  }
   updateHud(now);
   requestAnimationFrame(frame);
 }

@@ -9,6 +9,7 @@
 <body>
   <main id="game">
     <canvas id="game-canvas"></canvas>
+    <canvas id="car-canvas" aria-hidden="true"></canvas>
     <section id="hud" aria-label="Dashboard">
       <div class="hud-top">
         <span class="hud-kicker">RALLY STAGE</span>
@@ -42,6 +43,14 @@
     </section>
     <div id="status" role="status"></div>
   </main>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three.module.js",
+      "three/addons/": "./vendor/"
+    }
+  }
+  </script>
   <script type="module" src="./main.js"></script>
 </body>
 </html>
