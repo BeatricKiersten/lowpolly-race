@@ -10,6 +10,7 @@ Prototype arcade racer low-poly dengan simulasi Rust yang dikompilasi ke WebAsse
 - Tiga mobil AI serta car-to-car collisions.
 - First- dan third-person camera dengan mouse look dan speed FOV.
 - Track spline, curbs, start line, trees, dan low-poly cars.
+- Empat mobil rally dengan livery (racing stripe, number roundel) serta detail aero: canard, roof scoop, exhaust, tow strap, hood pins, dan side intake.
 - WebGL2 untuk mode Low dan WebGPU untuk mode High dengan lighting, specular, dan fog.
 
 ## Kontrol

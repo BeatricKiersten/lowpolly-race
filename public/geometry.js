@@ -73,6 +73,22 @@ class MeshBuilder {
     }
   }
 
+  cylinderZ(cx, cy, cz, radius, length, sides, color) {
+    const z0 = cz - length / 2;
+    const z1 = cz + length / 2;
+    for (let i = 0; i < sides; i++) {
+      const a0 = i / sides * Math.PI * 2;
+      const a1 = (i + 1) / sides * Math.PI * 2;
+      const p0 = [cx + Math.cos(a0) * radius, cy + Math.sin(a0) * radius, z0];
+      const p1 = [cx + Math.cos(a0) * radius, cy + Math.sin(a0) * radius, z1];
+      const p2 = [cx + Math.cos(a1) * radius, cy + Math.sin(a1) * radius, z1];
+      const p3 = [cx + Math.cos(a1) * radius, cy + Math.sin(a1) * radius, z0];
+      this.quad(p0, p1, p2, p3, color);
+      this.triangle([cx, cy, z0], p3, p0, color);
+      this.triangle([cx, cy, z1], p1, p2, color);
+    }
+  }
+
   cone(cx, baseY, cz, radius, height, sides, color) {
     const center = [cx, baseY, cz];
     const tip = [cx, baseY + height, cz];
@@ -194,6 +210,74 @@ export function buildStatic(track, quality) {
   return mesh.finish();
 }
 
+// Rally liveries: hood/roof stripes plus a door number roundel per car.
+const LIVERIES = [
+  { number: '1', style: 'center', stripe: [0.94, 0.94, 0.92], accent: [0.94, 0.94, 0.92] },
+  { number: '7', style: 'offset', stripe: [0.94, 0.94, 0.92], accent: [0.98, 0.78, 0.12] },
+  { number: '3', style: 'hood', stripe: [0.10, 0.10, 0.12], accent: [0.10, 0.10, 0.12] },
+  { number: '9', style: 'blade', stripe: [0.95, 0.42, 0.08], accent: [0.95, 0.42, 0.08] }
+];
+
+// Blocky 7-segment digit drawn on a vertical plane at x, facing outward.
+function addDigit(mesh, x, cy, cz, digit, side, color) {
+  const segments = {
+    '0': 'abcdef', '1': 'bc', '2': 'abged', '3': 'abgcd', '4': 'fgbc',
+    '5': 'afgcd', '6': 'afgecd', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg'
+  };
+  const active = segments[digit] || '';
+  const t = 0.035;
+  const hw = 0.085;
+  const hh = 0.125;
+  const zOut = cz - hw * side;
+  const zIn = cz + hw * side;
+  const sx = 0.012;
+  const segs = {
+    a: [x, cy + hh, cz, sx, t, hw * 2],
+    g: [x, cy, cz, sx, t, hw * 2],
+    d: [x, cy - hh, cz, sx, t, hw * 2],
+    f: [x, cy + hh / 2, zIn, sx, hh, t],
+    b: [x, cy + hh / 2, zOut, sx, hh, t],
+    e: [x, cy - hh / 2, zIn, sx, hh, t],
+    c: [x, cy - hh / 2, zOut, sx, hh, t]
+  };
+  for (const s of active) {
+    const q = segs[s];
+    mesh.box(q[0], q[1], q[2], q[3], q[4], q[5], color);
+  }
+}
+
+function addRoundel(doors, side, livery) {
+  doors.cylinderX(side * 0.985, 0.58, 0.30, 0.22, 0.02, 16, [0.94, 0.94, 0.92]);
+  addDigit(doors, side * 1.002, 0.58, 0.30, livery.number, side, [0.10, 0.10, 0.12]);
+}
+
+function addLivery(body, livery) {
+  const c = livery.stripe;
+  if (livery.style === 'center') {
+    for (const x of [-0.20, 0.20]) {
+      body.box(x, 0.816, 1.40, 0.16, 0.012, 0.80, c);
+      body.box(x, 1.513, -0.30, 0.16, 0.012, 0.68, c);
+      body.box(x, 0.816, -1.59, 0.16, 0.012, 0.22, c);
+    }
+  } else if (livery.style === 'offset') {
+    body.box(-0.55, 0.816, 1.40, 0.22, 0.012, 0.80, c);
+    body.box(-0.55, 1.513, -0.30, 0.22, 0.012, 0.68, c);
+    body.box(-0.55, 0.816, -1.59, 0.22, 0.012, 0.22, c);
+  } else if (livery.style === 'hood') {
+    body.box(0, 0.816, 1.40, 0.55, 0.012, 0.80, c);
+    body.box(0, 1.513, -0.30, 0.55, 0.012, 0.68, c);
+    body.box(0, 0.816, -1.59, 0.55, 0.012, 0.22, c);
+  } else if (livery.style === 'blade') {
+    for (const x of [-0.55, 0.55]) {
+      body.box(x, 0.816, 1.40, 0.14, 0.012, 0.80, c);
+    }
+    body.box(0, 1.513, -0.20, 1.20, 0.012, 0.30, c);
+  }
+  for (const side of [-1, 1]) {
+    body.box(side * 0.958, 0.30, 0.05, 0.012, 0.06, 2.70, livery.accent);
+  }
+}
+
 // Rally hatchback split into separate damageable parts: body, cabin glass,
 // doors and wheels, so each can be tinted/displaced as it takes damage.
 // Low-poly Group-B style: boxy cabin, flared arches, roof spoiler, hood
@@ -211,7 +295,8 @@ export function buildCarMeshes() {
   const glassColor = [0.20, 0.34, 0.46];
   const lamp = [1.00, 0.94, 0.68];
   const led = [0.92, 0.97, 1.00];
-  return colors.map((color) => {
+  return colors.map((color, carIndex) => {
+    const livery = LIVERIES[carIndex % LIVERIES.length];
     const body = new MeshBuilder();
     // Sculpted lower shell and chamfered rally silhouette.
     body.box(0, 0.48, 0.05, 1.92, 0.42, 3.82, color);
@@ -293,6 +378,41 @@ export function buildCarMeshes() {
       body.box(side * 1.26, 1.05, 0.52, 0.08, 0.14, 0.26, dark);
     }
 
+    // Headlight and taillight housings.
+    body.box(-0.52, 0.78, 1.895, 0.44, 0.17, 0.06, trim);
+    body.box(0.52, 0.78, 1.895, 0.44, 0.17, 0.06, trim);
+    body.box(-0.58, 0.70, -1.90, 0.44, 0.20, 0.05, trim);
+    body.box(0.58, 0.70, -1.90, 0.44, 0.20, 0.05, trim);
+    // Grille slats inside the front intake.
+    for (const gy of [0.51, 0.56, 0.61]) {
+      body.box(0, gy, 2.035, 0.76, 0.022, 0.02, trim);
+    }
+    // Exhaust pipe.
+    body.cylinderZ(0.55, 0.32, -2.02, 0.055, 0.20, 8, [0.40, 0.40, 0.43]);
+    body.cylinderZ(0.55, 0.32, -2.125, 0.038, 0.015, 8, dark);
+    // Front canards.
+    for (const side of [-1, 1]) {
+      body.box(side * 0.90, 0.44, 1.88, 0.22, 0.02, 0.18, carbon);
+      body.box(side * 0.94, 0.34, 1.92, 0.16, 0.02, 0.14, carbon);
+    }
+    // Roof scoop and antenna.
+    body.box(0, 1.53, 0.17, 0.40, 0.06, 0.18, carbon);
+    body.box(0, 1.53, 0.265, 0.32, 0.04, 0.02, dark);
+    body.box(-0.68, 1.63, -0.55, 0.02, 0.26, 0.02, dark);
+    // Tow straps.
+    body.box(-0.82, 0.52, 1.97, 0.07, 0.10, 0.05, [0.95, 0.75, 0.10]);
+    body.box(0.82, 0.50, -1.93, 0.07, 0.10, 0.05, [0.95, 0.75, 0.10]);
+    // Hood pins.
+    for (const side of [-1, 1]) {
+      body.box(side * 0.70, 0.818, 1.72, 0.06, 0.016, 0.06, dark);
+      body.box(side * 0.70, 0.828, 1.72, 0.025, 0.012, 0.025, [0.90, 0.20, 0.10]);
+    }
+    // Mirror glass.
+    for (const side of [-1, 1]) {
+      body.box(side * 1.26, 1.05, 0.385, 0.06, 0.10, 0.015, glassColor);
+    }
+    addLivery(body, livery);
+
     const glass = new MeshBuilder();
     glass.quad(
       [-sx + 0.03, winBase + 0.02, aZ], [sx - 0.03, winBase + 0.02, aZ],
@@ -319,12 +439,17 @@ export function buildCarMeshes() {
     for (const side of [-1, 1]) {
       const x = side * 0.92;
       doors.box(x, 0.58, 0.48, 0.12, 0.50, 1.28, color);
-      doors.box(x, 0.68, 0.20, 0.07, 0.06, 0.24, trim);
       doors.box(x, 0.58, -0.62, 0.12, 0.48, 0.78, color);
       doors.box(x, 0.88, 0.05, 0.08, 0.045, 0.90, [0.72, 0.72, 0.68]);
+      // Outer door handle.
+      doors.box(side * 0.99, 0.68, 0.85, 0.03, 0.06, 0.24, trim);
+      // Framed side intake on the rear door.
+      doors.box(side * 0.985, 0.62, -0.60, 0.02, 0.24, 0.36, trim);
+      doors.box(side * 0.99, 0.62, -0.60, 0.03, 0.18, 0.30, dark);
       for (const zPos of [1.35, -1.35]) {
         doors.box(side * 0.96, 0.29, zPos, 0.16, 0.26, 0.18, dark);
       }
+      addRoundel(doors, side, livery);
     }
 
     const wheels = new MeshBuilder();
@@ -343,6 +468,7 @@ export function buildCarMeshes() {
           const cz = zPos + Math.sin(angle) * 0.16;
           wheels.box(x + side * 0.225, cy, cz, 0.025, 0.045, 0.22, dark);
         }
+        wheels.cylinderX(x + side * 0.24, 0.36, zPos, 0.05, 0.02, 6, dark);
       }
     }
     return {
@@ -370,14 +496,6 @@ export function dynamicCapacity(carMeshes) {
 const MUD_COLOR = [0.30, 0.22, 0.13];
 const DAMAGE_COLOR = [0.30, 0.26, 0.24];
 
-function mixColor(base, target, t) {
-  return [
-    base[0] + (target[0] - base[0]) * t,
-    base[1] + (target[1] - base[1]) * t,
-    base[2] + (target[2] - base[2]) * t
-  ];
-}
-
 // Writes one car part with yaw + pitch/roll body rotation, suspension
 // squat, and a damage/mud tint. Wheels never tilt and stay on the ground.
 export function writeCar(destination, offset, car, state, part, damage) {
@@ -392,16 +510,6 @@ export function writeCar(destination, offset, car, state, part, damage) {
   const cr = Math.cos(roll);
   const sr = Math.sin(roll);
   const mud = damage.mud || 0;
-  let tint = car.color;
-  if (part.kind === 'body' || part.kind === 'doors') {
-    tint = mixColor(tint, MUD_COLOR, mud * 0.7);
-    tint = mixColor(tint, DAMAGE_COLOR, damage.body);
-  } else if (part.kind === 'glass') {
-    tint = mixColor(tint, [0.04, 0.04, 0.05], damage.glass * 0.9);
-  } else if (part.kind === 'wheels') {
-    tint = mixColor([0.13, 0.12, 0.12], MUD_COLOR, mud * 0.8);
-    tint = mixColor(tint, [0.05, 0.05, 0.05], damage.tire * 0.5);
-  }
   let dx = 0;
   let dy = 0;
   let dz = 0;
@@ -436,9 +544,36 @@ export function writeCar(destination, offset, car, state, part, damage) {
     destination[offset + 3] = nx * cos + nz * sin;
     destination[offset + 4] = ny;
     destination[offset + 5] = -nx * sin + nz * cos;
-    destination[offset + 6] = tint[0];
-    destination[offset + 7] = tint[1];
-    destination[offset + 8] = tint[2];
+    let vr = part.mesh[i + 6];
+    let vg = part.mesh[i + 7];
+    let vb = part.mesh[i + 8];
+    if (part.kind === 'body' || part.kind === 'doors') {
+      const mudAmt = mud * 0.55;
+      vr += (MUD_COLOR[0] - vr) * mudAmt;
+      vg += (MUD_COLOR[1] - vg) * mudAmt;
+      vb += (MUD_COLOR[2] - vb) * mudAmt;
+      const dmgAmt = damage.body * 0.45;
+      vr += (DAMAGE_COLOR[0] - vr) * dmgAmt;
+      vg += (DAMAGE_COLOR[1] - vg) * dmgAmt;
+      vb += (DAMAGE_COLOR[2] - vb) * dmgAmt;
+    } else if (part.kind === 'glass') {
+      const dmgAmt = damage.glass * 0.9;
+      vr += (0.04 - vr) * dmgAmt;
+      vg += (0.04 - vg) * dmgAmt;
+      vb += (0.05 - vb) * dmgAmt;
+    } else if (part.kind === 'wheels') {
+      const mudAmt = mud * 0.7;
+      vr += (MUD_COLOR[0] - vr) * mudAmt;
+      vg += (MUD_COLOR[1] - vg) * mudAmt;
+      vb += (MUD_COLOR[2] - vb) * mudAmt;
+      const dmgAmt = damage.tire * 0.4;
+      vr += (0.05 - vr) * dmgAmt;
+      vg += (0.05 - vg) * dmgAmt;
+      vb += (0.05 - vb) * dmgAmt;
+    }
+    destination[offset + 6] = vr;
+    destination[offset + 7] = vg;
+    destination[offset + 8] = vb;
     offset += STRIDE;
   }
   return offset;
