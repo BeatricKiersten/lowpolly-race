@@ -215,7 +215,8 @@ function updateHud(now) {
   }
   lastHud = now;
   const player = currentState;
-  speedElement.textContent = `${Math.round(Math.abs(player[3]) * 3.6)} km/h`;
+  const kmh = Math.round(Math.abs(player[3]) * 3.6);
+  speedElement.innerHTML = `${kmh} <small>km/h</small>`;
   rpmElement.textContent = `${Math.round(player[7])} rpm`;
   gearElement.textContent = player[8] < 0 ? 'R' : String(player[8]);
   lapElement.textContent = String(Math.max(0, player[10]));

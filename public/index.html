@@ -10,26 +10,29 @@
   <main id="game">
     <canvas id="game-canvas"></canvas>
     <section id="hud" aria-label="Dashboard">
-      <div class="primary">
-        <strong id="speed">0 km/h</strong>
-        <span id="rpm">1000 rpm</span>
+      <div class="hud-top">
+        <span class="hud-kicker">RALLY STAGE</span>
+        <div class="primary">
+          <strong id="speed">0 <small>km/h</small></strong>
+          <span id="rpm">1000 rpm</span>
+        </div>
+        <div class="gear"><span>GEAR</span><b id="gear">1</b></div>
       </div>
-      <div class="gear">Gear <b id="gear">1</b></div>
       <div class="stats">
-        <span>Lap <b id="lap">0</b></span>
-        <span>Time <b id="time">--:--.---</b></span>
-        <span>Last <b id="last-lap">--:--.---</b></span>
-        <span>Best <b id="best-lap">--:--.---</b></span>
+        <span><small>Lap</small><b id="lap">0</b></span>
+        <span><small>Time</small><b id="time">--:--.---</b></span>
+        <span><small>Last</small><b id="last-lap">--:--.---</b></span>
+        <span><small>Best</small><b id="best-lap">--:--.---</b></span>
+      </div>
+      <div class="damage">
+        <span>BODY <b id="dmg-body">0%</b></span>
+        <span>TIRE <b id="dmg-tire">0%</b></span>
+        <span>SUSP <b id="dmg-susp">0%</b></span>
+        <span>DOOR <b id="dmg-door">0%</b></span>
+        <span>GLASS <b id="dmg-glass">0%</b></span>
+        <span>MUD <b id="mud">0%</b></span>
       </div>
       <div id="slipstream"></div>
-      <div class="damage">
-        <span>Body <b id="dmg-body">0%</b></span>
-        <span>Ban <b id="dmg-tire">0%</b></span>
-        <span>Susp <b id="dmg-susp">0%</b></span>
-        <span>Pintu <b id="dmg-door">0%</b></span>
-        <span>Kaca <b id="dmg-glass">0%</b></span>
-        <span>Lumpur <b id="mud">0%</b></span>
-      </div>
     </section>
     <section id="controls">
       <button id="graphics" type="button">Low · WebGL2</button>

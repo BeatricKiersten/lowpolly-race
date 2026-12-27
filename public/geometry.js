@@ -57,6 +57,22 @@ class MeshBuilder {
     this.quad(p[3], p[7], p[6], p[2], color);
   }
 
+  cylinderX(cx, cy, cz, radius, width, sides, color) {
+    const x0 = cx - width / 2;
+    const x1 = cx + width / 2;
+    for (let i = 0; i < sides; i++) {
+      const a0 = i / sides * Math.PI * 2;
+      const a1 = (i + 1) / sides * Math.PI * 2;
+      const p0 = [x0, cy + Math.cos(a0) * radius, cz + Math.sin(a0) * radius];
+      const p1 = [x1, cy + Math.cos(a0) * radius, cz + Math.sin(a0) * radius];
+      const p2 = [x1, cy + Math.cos(a1) * radius, cz + Math.sin(a1) * radius];
+      const p3 = [x0, cy + Math.cos(a1) * radius, cz + Math.sin(a1) * radius];
+      this.quad(p0, p1, p2, p3, color);
+      this.triangle([x0, cy, cz], p3, p0, color);
+      this.triangle([x1, cy, cz], p1, p2, color);
+    }
+  }
+
   cone(cx, baseY, cz, radius, height, sides, color) {
     const center = [cx, baseY, cz];
     const tip = [cx, baseY + height, cz];
@@ -191,82 +207,103 @@ export function buildCarMeshes() {
   ];
   const dark = [0.07, 0.07, 0.08];
   const trim = [0.12, 0.12, 0.13];
-  const glassColor = [0.42, 0.52, 0.62];
-  const lamp = [0.92, 0.90, 0.72];
+  const carbon = [0.035, 0.045, 0.052];
+  const glassColor = [0.20, 0.34, 0.46];
+  const lamp = [1.00, 0.94, 0.68];
+  const led = [0.92, 0.97, 1.00];
   return colors.map((color) => {
     const body = new MeshBuilder();
-    // Lower tub.
-    body.box(0, 0.52, 0.05, 1.84, 0.44, 3.80, color);
-    // Boxy cabin: sides are painted, window cutouts live in the glass part.
+    // Sculpted lower shell and chamfered rally silhouette.
+    body.box(0, 0.48, 0.05, 1.92, 0.42, 3.82, color);
+    body.box(0, 0.72, 0.08, 1.82, 0.18, 3.58, color);
+    body.box(0, 0.64, 1.42, 1.78, 0.18, 1.18, color);
+    body.box(0, 0.64, -1.38, 1.76, 0.18, 1.00, color);
+
+    // Cabin and roof structure.
     const sx = 0.86;
-    const winBase = 0.74;   // belt line
-    const roofY = 1.20;
-    // Windshield slopes forward, hatch slopes back — classic hatchback.
-    const aZ = 1.00, bZ = 0.34, cZ = -0.72, dZ = -1.50;
+    const winBase = 0.74;
+    const roofY = 1.38;
+    const aZ = 1.04, bZ = 0.30, cZ = -0.70, dZ = -1.46;
     for (const side of [-1, 1]) {
       const x = side * sx;
       body.quad(
         [x, winBase, aZ], [x, winBase, dZ], [x, roofY, cZ], [x, roofY, bZ],
         color
       );
+      body.box(x, 1.00, bZ + 0.34, 0.055, 0.50, 0.06, carbon);
+      body.box(x, 1.00, cZ - 0.34, 0.055, 0.50, 0.06, carbon);
+      body.box(x * 0.98, 1.12, -0.20, 0.055, 0.56, 0.06, carbon);
     }
-    // Roof.
     body.quad(
       [-sx, roofY, bZ], [sx, roofY, bZ], [sx, roofY, cZ], [-sx, roofY, cZ],
-      color
+      [0.78, 0.80, 0.82]
     );
-    // Hood (between windshield base and nose) and rear deck under the hatch.
-    body.quad(
-      [-sx, winBase, aZ], [sx, winBase, aZ], [sx, winBase, 1.92], [-sx, winBase, 1.92],
-      color
-    );
-    body.quad(
-      [-sx, winBase, dZ], [sx, winBase, dZ], [sx, winBase, -1.92], [-sx, winBase, -1.92],
-      color
-    );
-    // Roof spoiler on two supports.
-    body.box(0, 1.31, -1.38, 1.62, 0.05, 0.30, color);
-    body.box(-0.58, 1.24, -1.38, 0.08, 0.14, 0.12, dark);
-    body.box(0.58, 1.24, -1.38, 0.08, 0.14, 0.12, dark);
-    // Hood light pod with four rally lamps.
-    body.box(0, 0.80, 1.84, 1.30, 0.11, 0.12, dark);
-    body.box(-0.42, 0.86, 1.85, 0.26, 0.09, 0.08, lamp);
-    body.box(-0.14, 0.86, 1.85, 0.26, 0.09, 0.08, lamp);
-    body.box(0.14, 0.86, 1.85, 0.26, 0.09, 0.08, lamp);
-    body.box(0.42, 0.86, 1.85, 0.26, 0.09, 0.08, lamp);
-    // Hood scoop.
-    body.box(0, 0.82, 0.90, 0.52, 0.12, 0.48, color);
-    // Front splitter and bumpers.
-    body.box(0, 0.33, 1.95, 1.82, 0.15, 0.20, dark);
-    body.box(0, 0.40, -1.94, 1.82, 0.22, 0.16, dark);
-    // Flared wheel arches.
-    for (const zPos of [1.35, -1.35]) {
-      body.box(-0.92, 0.63, zPos, 0.16, 0.38, 1.06, trim);
-      body.box(0.92, 0.63, zPos, 0.16, 0.38, 1.06, trim);
+    body.box(0, 1.44, -0.20, 1.62, 0.09, 1.16, color);
+    body.box(0, 1.49, -0.20, 1.46, 0.035, 0.95, [0.68, 0.70, 0.72]);
+
+    // Hood creases, vents and latch.
+    body.box(-0.38, 0.83, 1.15, 0.025, 0.028, 1.22, [0.68, 0.16, 0.12]);
+    body.box(0.38, 0.83, 1.15, 0.025, 0.028, 1.22, [0.68, 0.16, 0.12]);
+    body.box(0, 0.84, 0.58, 0.48, 0.09, 0.68, carbon);
+    body.box(0, 0.90, 0.58, 0.34, 0.03, 0.48, trim);
+    body.box(0, 0.76, 1.72, 0.18, 0.025, 0.12, dark);
+
+    // Nose and front aero.
+    body.box(0, 0.56, 1.86, 1.74, 0.34, 0.18, trim);
+    body.box(0, 0.38, 1.98, 1.92, 0.16, 0.24, carbon);
+    body.box(0, 0.29, 2.06, 1.98, 0.10, 0.30, carbon);
+    body.box(0, 0.56, 1.99, 0.82, 0.15, 0.08, dark);
+    for (const x of [-0.58, 0.58]) {
+      body.box(x, 0.58, 2.01, 0.34, 0.22, 0.10, trim);
     }
-    // Mud flaps behind the wheels.
-    body.box(-0.68, 0.28, 0.80, 0.30, 0.24, 0.04, dark);
-    body.box(0.68, 0.28, 0.80, 0.30, 0.24, 0.04, dark);
-    body.box(-0.68, 0.28, -0.80, 0.30, 0.24, 0.04, dark);
-    body.box(0.68, 0.28, -0.80, 0.30, 0.24, 0.04, dark);
-    // Side skirts.
-    body.box(-0.90, 0.30, 0.05, 0.10, 0.14, 2.40, trim);
-    body.box(0.90, 0.30, 0.05, 0.10, 0.14, 2.40, trim);
+
+    // Headlights and rally pod.
+    body.box(-0.52, 0.78, 1.91, 0.38, 0.13, 0.10, led);
+    body.box(0.52, 0.78, 1.91, 0.38, 0.13, 0.10, led);
+    body.box(0, 0.94, 1.96, 1.36, 0.12, 0.14, carbon);
+    for (const x of [-0.48, -0.16, 0.16, 0.48]) {
+      body.cylinderX(x, 0.95, 2.04, 0.105, 0.09, 12, lamp);
+    }
+    body.box(0, 1.03, 1.98, 1.12, 0.035, 0.07, trim);
+
+    // Rear hatch, diffuser, spoiler and tail lamps.
+    body.box(0, 0.53, -1.82, 1.72, 0.28, 0.18, trim);
+    body.box(0, 0.35, -1.96, 1.92, 0.14, 0.22, carbon);
+    body.box(0, 0.26, -2.03, 1.74, 0.08, 0.18, carbon);
+    body.box(-0.58, 0.70, -1.91, 0.38, 0.16, 0.08, [0.78, 0.06, 0.05]);
+    body.box(0.58, 0.70, -1.91, 0.38, 0.16, 0.08, [0.78, 0.06, 0.05]);
+    body.box(0, 1.42, -1.43, 1.82, 0.08, 0.38, carbon);
+    body.box(-0.62, 1.31, -1.43, 0.07, 0.22, 0.12, carbon);
+    body.box(0.62, 1.31, -1.43, 0.07, 0.22, 0.12, carbon);
+
+    // Mirrors, side skirts and flared arches.
+    body.quad(
+      [-sx, winBase, aZ], [sx, winBase, aZ], [sx, winBase, 1.92], [-sx, winBase, 1.92], color);
+    body.box(-0.90, 0.30, 0.05, 0.11, 0.15, 2.76, carbon);
+    body.box(0.90, 0.30, 0.05, 0.11, 0.15, 2.76, carbon);
+    for (const zPos of [1.35, -1.35]) {
+      body.box(-0.94, 0.64, zPos, 0.18, 0.42, 1.12, color);
+      body.box(0.94, 0.64, zPos, 0.18, 0.42, 1.12, color);
+      body.box(-1.04, 0.34, zPos, 0.08, 0.34, 0.90, carbon);
+      body.box(1.04, 0.34, zPos, 0.08, 0.34, 0.90, carbon);
+    }
+    for (const side of [-1, 1]) {
+      body.box(side * 1.02, 1.02, 0.52, 0.10, 0.12, 0.34, carbon);
+      body.box(side * 1.12, 1.05, 0.52, 0.24, 0.10, 0.17, trim);
+      body.box(side * 1.26, 1.05, 0.52, 0.08, 0.14, 0.26, dark);
+    }
 
     const glass = new MeshBuilder();
-    // Windshield.
     glass.quad(
       [-sx + 0.03, winBase + 0.02, aZ], [sx - 0.03, winBase + 0.02, aZ],
       [sx - 0.03, roofY - 0.02, bZ], [-sx + 0.03, roofY - 0.02, bZ],
       glassColor
     );
-    // Rear hatch glass.
     glass.quad(
       [sx - 0.03, winBase + 0.02, dZ], [-sx + 0.03, winBase + 0.02, dZ],
       [-sx + 0.03, roofY - 0.02, cZ], [sx - 0.03, roofY - 0.02, cZ],
       glassColor
     );
-    // Side windows, slightly proud of the painted cabin sides.
     for (const side of [-1, 1]) {
       const x = side * (sx + 0.02);
       glass.quad(
@@ -274,20 +311,39 @@ export function buildCarMeshes() {
         [x, roofY - 0.02, cZ + 0.06], [x, roofY - 0.02, bZ + 0.06],
         glassColor
       );
+      glass.box(side * (sx + 0.055), 1.02, 0.20, 0.025, 0.05, 1.62, carbon);
+      glass.box(side * (sx + 0.055), 1.02, -0.25, 0.025, 0.55, 0.025, carbon);
     }
 
     const doors = new MeshBuilder();
     for (const side of [-1, 1]) {
       const x = side * 0.92;
-      doors.box(x, 0.50, 0.55, 0.10, 0.44, 1.20, color);
-      doors.box(x, 0.66, 0.20, 0.06, 0.05, 0.22, dark);
+      doors.box(x, 0.58, 0.48, 0.12, 0.50, 1.28, color);
+      doors.box(x, 0.68, 0.20, 0.07, 0.06, 0.24, trim);
+      doors.box(x, 0.58, -0.62, 0.12, 0.48, 0.78, color);
+      doors.box(x, 0.88, 0.05, 0.08, 0.045, 0.90, [0.72, 0.72, 0.68]);
+      for (const zPos of [1.35, -1.35]) {
+        doors.box(side * 0.96, 0.29, zPos, 0.16, 0.26, 0.18, dark);
+      }
     }
 
     const wheels = new MeshBuilder();
-    const wheelColor = [0.13, 0.12, 0.12];
+    const tire = [0.055, 0.055, 0.060];
+    const rim = [0.46, 0.49, 0.52];
+    const brake = [0.58, 0.12, 0.08];
     for (const zPos of [1.35, -1.35]) {
-      wheels.box(-0.94, 0.33, zPos, 0.36, 0.66, 0.80, wheelColor);
-      wheels.box(0.94, 0.33, zPos, 0.36, 0.66, 0.80, wheelColor);
+      for (const side of [-1, 1]) {
+        const x = side * 1.00;
+        wheels.cylinderX(x, 0.36, zPos, 0.43, 0.34, 16, tire);
+        wheels.cylinderX(x + side * 0.18, 0.36, zPos, 0.25, 0.035, 12, rim);
+        wheels.cylinderX(x + side * 0.20, 0.36, zPos, 0.11, 0.045, 10, brake);
+        for (let spoke = 0; spoke < 5; spoke++) {
+          const angle = spoke * Math.PI * 2 / 5;
+          const cy = 0.36 + Math.cos(angle) * 0.16;
+          const cz = zPos + Math.sin(angle) * 0.16;
+          wheels.box(x + side * 0.225, cy, cz, 0.025, 0.045, 0.22, dark);
+        }
+      }
     }
     return {
       color,

@@ -13,7 +13,7 @@ function compileShader(gl, type, source) {
 export function createWebGLRenderer(canvas) {
   const gl = canvas.getContext('webgl2', {
     alpha: false,
-    antialias: false,
+    antialias: true,
     powerPreference: 'high-performance'
   });
   if (!gl) {
@@ -25,19 +25,32 @@ layout(location=0) in vec3 aPosition;
 layout(location=1) in vec3 aNormal;
 layout(location=2) in vec3 aColor;
 uniform mat4 uViewProj;
+uniform vec3 uCameraPos;
+uniform vec4 uFog;
 out vec3 vColor;
+out vec3 vWorld;
 void main() {
-  vec3 n = normalize(aNormal);
-  float light = 0.65 + 0.35 * abs(dot(n, normalize(vec3(0.35, 0.8, 0.45))));
-  vColor = aColor * light;
+  vWorld = aPosition;
+  vColor = aColor;
   gl_Position = uViewProj * vec4(aPosition, 1.0);
 }`;
   const fragmentSource = `#version 300 es
 precision mediump float;
 in vec3 vColor;
+in vec3 vWorld;
+uniform vec3 uCameraPos;
+uniform vec4 uFog;
 out vec4 outColor;
 void main() {
-  outColor = vec4(vColor, 1.0);
+  float distanceToCamera = length(uCameraPos - vWorld);
+  vec3 viewDir = normalize(uCameraPos - vWorld);
+  vec3 lightDir = normalize(vec3(-0.45, 0.82, 0.38));
+  vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+  float diffuse = 0.38 + 0.62 * max(dot(n, lightDir), 0.0);
+  float specular = pow(max(dot(reflect(-lightDir, n), viewDir), 0.0), 28.0) * 0.10;
+  vec3 lit = vColor * diffuse + vec3(specular);
+  float fog = clamp((distanceToCamera - uFog.x) / max(uFog.y - uFog.x, 1.0), 0.0, 1.0);
+  outColor = vec4(mix(lit, uFog.zww, fog), 1.0);
 }`;
   const vertexShader = compileShader(gl, gl.VERTEX_SHADER, vertexSource);
   const fragmentShader = compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
@@ -49,6 +62,8 @@ void main() {
     throw new Error(gl.getProgramInfoLog(program));
   }
   const viewProjLocation = gl.getUniformLocation(program, 'uViewProj');
+  const cameraPosLocation = gl.getUniformLocation(program, 'uCameraPos');
+  const fogLocation = gl.getUniformLocation(program, 'uFog');
   let staticMesh = null;
   let dynamicMesh = null;
 
@@ -93,12 +108,14 @@ void main() {
 
   return {
     resize,
-    render(staticData, dynamicData, viewProj) {
+    render(staticData, dynamicData, viewProj, cameraPos, fogNear, fogFar) {
       resize();
-      gl.clearColor(0.58, 0.56, 0.51, 1);
+      gl.clearColor(0.50, 0.68, 0.82, 1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.useProgram(program);
       gl.uniformMatrix4fv(viewProjLocation, false, viewProj);
+      gl.uniform3fv(cameraPosLocation, cameraPos);
+      gl.uniform4f(fogLocation, fogNear, fogFar, 0.58, 0.56);
       staticMesh = updateMesh(staticMesh, staticData, gl.STATIC_DRAW);
       dynamicMesh = updateMesh(dynamicMesh, dynamicData, gl.DYNAMIC_DRAW);
       gl.bindVertexArray(staticMesh.vao);
