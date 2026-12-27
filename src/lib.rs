@@ -53,7 +53,7 @@ const AXLE_B: f32 = 1.4;
 const WHEEL_RADIUS: f32 = 0.32;
 const FINAL_DRIVE: f32 = 3.4;
 const GRAVITY: f32 = 9.81;
-const MU: f32 = 1.45;
+const MU: f32 = 1.15;
 const GEAR_RATIOS: [f32; 6] = [3.4, 2.2, 1.6, 1.25, 1.0, 0.72];
 
 #[repr(C)]
@@ -354,22 +354,23 @@ impl Simulation {
         let long_r = (drive.abs() * 0.45 + brake_force * 0.45).min(max_r * 0.95);
         let lat_cap_f = max_f * (1.0 - (long_f / max_f).powi(2)).sqrt().max(0.15);
         let lat_cap_r = max_r * (1.0 - (long_r / max_r).powi(2)).sqrt().max(0.15);
-        // Mild high-speed stabilisation only; the real character now comes
-        // from the Pacejka-style falloff below.
-        let grip_boost = 1.0 + 0.10 * (s[S_U].abs() / 30.0).min(1.0);
+        // Minimal high-speed stabilisation: the car must stay loose enough
+        // to drift, so almost no artificial grip is added with speed.
+        let grip_boost = 1.0 + 0.03 * (s[S_U].abs() / 30.0).min(1.0);
         let lat_cap_f = (lat_cap_f * grip_boost).min(max_f * 1.12);
         let lat_cap_r = (lat_cap_r * grip_boost).min(max_r * 1.12);
         // Pacejka-style lateral tire (negative slope: force opposes slip),
-        // peaking around 8 degrees then decaying gently to ~78%.
+        // peaking around 6 degrees then decaying to ~55% for rally slides.
         let fyf = -tire_curve(alpha_f) * lat_cap_f * low_speed;
         let mut fyr = -tire_curve(alpha_r) * lat_cap_r * low_speed;
         if handbrake {
-            fyr *= 0.5;
+            // Rally handbrake: kick the tail out.
+            fyr *= 0.30;
         }
         let u_dot = fx / MASS + s[S_V] * s[S_R];
         let v_dot = (fyf * s[S_STEER].cos() + fyr) / MASS - s[S_U] * s[S_R];
         let r_dot = (AXLE_A * fyf * s[S_STEER].cos() - AXLE_B * fyr) / INERTIA
-            - s[S_R] * (1.05 + 0.008 * s[S_U].abs());
+            - s[S_R] * (0.70 + 0.005 * s[S_U].abs());
         s[S_U] += u_dot * dt;
         s[S_V] += v_dot * dt;
         s[S_R] += r_dot * dt;
@@ -387,20 +388,22 @@ impl Simulation {
         s[S_Z] += (cy * s[S_U] - sy * s[S_V]) * dt;
         // Second-order suspension: the body pitch/roll chases the target
         // through a spring-damper, giving real bounce, dive and body roll.
-        let pitch_target = (-u_dot * 0.020).clamp(-0.10, 0.10);
-        let roll_target = (v_dot * 0.022).clamp(-0.18, 0.18);
+        let pitch_target = (-u_dot * 0.014).clamp(-0.06, 0.06);
+        let roll_target = (v_dot * 0.016).clamp(-0.11, 0.11);
         let susp_soft = 1.0 + 0.8 * s[S_DMG_SUSP].min(1.0);
+        // Critically damped springs: the body settles into dive/roll without
+        // oscillating (no more wiggle), while keeping real weight transfer.
         let (mut pitch_vel, mut roll_vel) =
             (self.cars[index].pitch_vel, self.cars[index].roll_vel);
-        pitch_vel += ((pitch_target - s[S_PITCH]) * 90.0 / susp_soft - pitch_vel * 10.0) * dt;
-        roll_vel += ((roll_target - s[S_ROLL]) * 90.0 / susp_soft - roll_vel * 10.0) * dt;
-        s[S_PITCH] = (s[S_PITCH] + pitch_vel * dt).clamp(-0.14, 0.14);
-        s[S_ROLL] = (s[S_ROLL] + roll_vel * dt).clamp(-0.22, 0.22);
+        pitch_vel += ((pitch_target - s[S_PITCH]) * 80.0 / susp_soft - pitch_vel * 17.5) * dt;
+        roll_vel += ((roll_target - s[S_ROLL]) * 80.0 / susp_soft - roll_vel * 17.5) * dt;
+        s[S_PITCH] = (s[S_PITCH] + pitch_vel * dt).clamp(-0.09, 0.09);
+        s[S_ROLL] = (s[S_ROLL] + roll_vel * dt).clamp(-0.14, 0.14);
         // Front suspension compression (0 = bottomed out, 1 = extended),
         // read by the renderer to squat the body.
         s[S_SUSP] = (0.5 + s[S_PITCH] * 4.0).clamp(0.0, 1.0);
         // Damaged suspension wobbles the steering at speed.
-        let wobble = s[S_DMG_SUSP].min(1.0) * 0.05 * (self.time * 9.0).sin() * low_speed;
+        let wobble = s[S_DMG_SUSP].min(1.0) * 0.03 * (self.time * 9.0).sin() * low_speed;
         s[S_STEER] += wobble;
         // Tire wear from slip energy and handbrake abuse.
         let slip_energy = (alpha_f.abs() + alpha_r.abs()) * s[S_U].abs();
@@ -605,15 +608,17 @@ impl Simulation {
 }
 
 fn tire_curve(slip_angle: f32) -> f32 {
-    // Rally tire: grip rises linearly to the peak around 8 degrees of slip,
-    // then decays gently to 70% instead of falling off a cliff. Slides stay
+    // Rally tire: grip rises linearly to the peak around 6 degrees of slip,
+    // then decays to ~55% instead of falling off a cliff. Slides stay
     // driveable while overdriving the front still washes out.
     let a = slip_angle.abs();
-    let peak = 0.14;
+    let peak = 0.11;
     if a < peak {
         slip_angle / peak
     } else {
-        slip_angle.signum() * (1.0 - 0.22 * ((a - peak) / 0.45).min(1.0))
+        // Decays to ~55% of peak grip: sustained, driveable rally slides
+        // instead of an arcade rail.
+        slip_angle.signum() * (1.0 - 0.45 * ((a - peak) / 0.55).min(1.0))
     }
 }
 
