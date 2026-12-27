@@ -419,7 +419,7 @@ impl Simulation {
         let wheelbase = AXLE_A + AXLE_B;
         let downforce = aero_downforce(speed);
         let grip_steer = 1.25 * wheelbase * MU * GRAVITY / (speed * speed).max(4.0);
-        let max_steer = grip_steer.clamp(0.024, 0.55)
+        let max_steer = grip_steer.clamp(0.05, 0.55)
             * (1.0 - 0.30 * s[S_DMG_SUSP].min(1.0));
         // AI cars steer proportionally to the racing-line error; the player
         // steers through the binary input bits.
@@ -542,9 +542,9 @@ impl Simulation {
         // Only aggressive inputs break traction: a fraction of available lock
         // at speed. Normal throttle cornering keeps full rear grip.
         let lock = (steer_abs / max_steer).min(1.0);
-        let speed_factor = ((s[S_U] - 34.5) / 14.0).clamp(0.0, 1.0);
+        let speed_factor = ((s[S_U] - 36.0) / 14.0).clamp(0.0, 1.0);
         let mut slip_target = 0.0;
-        if throttle && s[S_U] > 8.0 && drive.abs() > 300.0 {
+        if throttle && s[S_U] > 8.0 {
             slip_target = (speed_factor * lock * throttle_f * ai_scale * 0.78).clamp(0.0, 0.78);
         }
         // Trail braking on loose ground rotates the tail.
