@@ -4,7 +4,7 @@ Prototype arcade racer low-poly dengan simulasi Rust yang dikompilasi ke WebAsse
 
 ## Fitur
 
-- Bicycle-model vehicle physics dengan grip lateral, drag, rolling resistance, dan off-track resistance.
+- Bicycle-model vehicle physics dengan grip lateral, drag, rolling resistance, off-track resistance, downforce berbasis kecepatan, dan assist handling arcade.
 - Manual 6-speed transmission dengan reverse, rev limiter, dan engine braking.
 - Slipstream berbasis jarak dan sudut antar mobil.
 - Tiga mobil AI serta car-to-car collisions.
