@@ -54,6 +54,7 @@ const WHEEL_RADIUS: f32 = 0.32;
 const FINAL_DRIVE: f32 = 3.4;
 const GRAVITY: f32 = 9.81;
 const MU: f32 = 1.15;
+const MAX_BETA: f32 = 0.70; // ~40° max sideslip before the tires hold the slide
 const GEAR_RATIOS: [f32; 6] = [3.4, 2.2, 1.6, 1.25, 1.0, 0.72];
 
 #[repr(C)]
@@ -80,6 +81,7 @@ struct Car {
     pitch_vel: f32,
     roll_vel: f32,
     ai_steer: f32,
+    rear_slip: f32,
 }
 
 pub struct Simulation {
@@ -134,6 +136,7 @@ impl Simulation {
             pitch_vel: 0.0,
             roll_vel: 0.0,
             ai_steer: 0.0,
+            rear_slip: 0.0,
         };
         let mut cars = [empty; MAX_CARS];
         for i in 0..MAX_CARS {
@@ -157,6 +160,7 @@ impl Simulation {
                 pitch_vel: 0.0,
                 roll_vel: 0.0,
                 ai_steer: 0.0,
+                rear_slip: 0.0,
             };
         }
         Self {
@@ -213,7 +217,7 @@ impl Simulation {
         let handbrake = (input & INPUT_HANDBRAKE) != 0;
         let throttle_f = if throttle { 1.0 } else { 0.0 };
         let brake_f = if brake { 1.0 } else { 0.0 };
-        let max_steer = 0.48 / (1.0 + s[S_U].abs() * 0.065)
+        let max_steer = 0.60 / (1.0 + s[S_U].abs() * 0.04)
             * (1.0 - 0.30 * s[S_DMG_SUSP].min(1.0));
         // AI cars steer proportionally to the racing-line error; the player
         // steers through the binary input bits.
@@ -229,7 +233,7 @@ impl Simulation {
             };
             steer_input * max_steer
         };
-        s[S_STEER] += (steer_target - s[S_STEER]) * (dt * 5.0).min(1.0);
+        s[S_STEER] += (steer_target - s[S_STEER]) * (dt * 7.0).min(1.0);
         if (input & INPUT_SHIFT_UP) != 0 && s[S_SHIFT] <= 0.0 {
             if s[S_GEAR] < 0.0 {
                 s[S_GEAR] = 1.0;
@@ -297,7 +301,7 @@ impl Simulation {
         }
         s[S_RPM] += (target_rpm - s[S_RPM]) * (dt * 10.0).min(1.0);
         s[S_RPM] = s[S_RPM].clamp(800.0, 7000.0);
-        let torque = torque_curve(s[S_RPM]) * 1.25;
+        let torque = torque_curve(s[S_RPM]) * 1.45;
         let mut drive = 0.0;
         if s[S_SHIFT] <= 0.0 && s[S_RPM] < 6500.0 {
             if gear > 0 {
@@ -306,6 +310,49 @@ impl Simulation {
                 drive = -brake_f * 3600.0;
             }
         }
+        let wheelbase = AXLE_A + AXLE_B;
+        // Axial load transfer: full throttle unloads the front axle (nose
+        // bites, tail goes light and rotates) and loads the rear axle.
+        let transfer = (drive.abs() * 0.85 / wheelbase).clamp(-5000.0, 5000.0);
+        let fz_f = (MASS * GRAVITY * AXLE_B / wheelbase - transfer).max(400.0);
+        let fz_r = (MASS * GRAVITY * AXLE_A / wheelbase + transfer).max(400.0);
+        let mu_eff = MU
+            * (1.0 - 0.15 * s[S_DMG_TIRE].min(1.0))
+            * (1.0 - 0.30 * s[S_MUD])
+            * (1.0 - 0.20 * s[S_DMG_SUSP].min(1.0))
+            * if s[S_OFF_TRACK] > 0.5 { 0.65 } else { 1.0 };
+        let max_f = mu_eff * fz_f;
+        let max_r = mu_eff * fz_r;
+        // RWD traction limit: excess torque spins the wheels (wheelspin)
+        // instead of adding force — full throttle can now break traction.
+        if drive.abs() > max_r {
+            drive = max_r * 0.90 * drive.signum();
+        }
+        // Combined slip: throttle + steer angle + speed kick the tail out
+        // (power oversteer). Rate-limited: slip builds progressively, and
+        // countersteer restores rear grip -> every slide can be caught.
+        let beta_now = s[S_V].atan2(s[S_U].abs().max(0.001));
+        let ai_scale = if index != 0 { 0.5 } else { 1.0 };
+        let steer_abs = s[S_STEER].abs();
+        let mut slip_target = 0.0;
+        if throttle && s[S_U] > 6.0 {
+            slip_target = ((s[S_U] / 17.0) * (steer_abs / 0.25) * throttle_f * ai_scale)
+                .clamp(0.0, 0.85);
+        }
+        // Countersteer (steer in the direction of the slip) restores rear
+        // grip so the slide can be caught; throttle steered into the rotation
+        // builds slip.
+        if s[S_STEER] * beta_now > 0.0 {
+            slip_target *= 0.20;
+        }
+        if handbrake {
+            slip_target = 1.0;
+        }
+        let rate = if slip_target > self.cars[index].rear_slip { 3.5 } else { 7.0 };
+        let rear_slip = (self.cars[index].rear_slip
+            + (slip_target - self.cars[index].rear_slip) * (dt * rate).min(1.0))
+            .clamp(0.0, 1.0);
+        // Brake bias 62/38 front; the handbrake locks only the rear wheels.
         let mut brake_force = 0.0;
         if gear > 0 && brake && s[S_U] > 0.3 {
             brake_force = 14000.0 * brake_f;
@@ -313,10 +360,12 @@ impl Simulation {
         if gear < 0 && throttle && s[S_U] < -0.3 {
             brake_force = 10000.0;
         }
+        let brake_f_axle = brake_force * 0.62;
+        let mut brake_r = brake_force * 0.38;
         if handbrake {
-            brake_force += 5000.0;
+            brake_r += 5200.0;
         }
-        brake_force = brake_force.min(MASS * s[S_U].abs() / dt);
+        let brake_total = (brake_f_axle + brake_r).min(MASS * s[S_U].abs() / dt);
         let slip = s[S_SLIP].clamp(0.0, 1.0);
         let drag = 0.5 * 1.2 * 0.42 * s[S_U] * s[S_U].abs() * (1.0 - 0.35 * slip)
             + (260.0 * s[S_DMG_BODY] + 140.0 * s[S_DMG_DOOR]) * s[S_U].signum();
@@ -329,53 +378,49 @@ impl Simulation {
         } else {
             0.0
         };
-        let mut fx = drive - drag - rolling - engine_brake - brake_force * s[S_U].signum();
-        fx = fx.clamp(-12000.0, 12000.0);
+        // Lateral scrub bleeds speed while drifting.
+        let scrub = (MASS * GRAVITY * 0.28 * beta_now.abs()).min(4500.0) * s[S_U].signum();
+        let mut fx = drive - drag - rolling - engine_brake - scrub
+            - brake_total * s[S_U].signum();
+        fx = fx.clamp(-14000.0, 14000.0);
         let slip_speed = s[S_U].abs().max(2.0);
         let alpha_f = (s[S_V] + AXLE_A * s[S_R]).atan2(slip_speed) - s[S_STEER];
         let alpha_r = (s[S_V] - AXLE_B * s[S_R]).atan2(slip_speed);
-        let low_speed = (s[S_U].abs() / 4.0).min(1.0);
-        // Longitudinal load transfer: braking loads the front axle, hard
-        // acceleration unloads it. Real physics, not an arcade clamp.
-        let wheelbase = AXLE_A + AXLE_B;
-        let transfer = (fx * 0.55 / wheelbase).clamp(-4500.0, 4500.0);
-        let fz_f = (MASS * GRAVITY * AXLE_B / wheelbase - transfer).max(600.0);
-        let fz_r = (MASS * GRAVITY * AXLE_A / wheelbase + transfer).max(600.0);
-        // Tire condition: wear, mud caked on the tires, damaged suspension
-        // and loose rally surfaces all bleed grip.
-        let mu_eff = MU
-            * (1.0 - 0.15 * s[S_DMG_TIRE].min(1.0))
-            * (1.0 - 0.30 * s[S_MUD])
-            * (1.0 - 0.20 * s[S_DMG_SUSP].min(1.0))
-            * if s[S_OFF_TRACK] > 0.5 { 0.65 } else { 1.0 };
-        let max_f = mu_eff * fz_f;
-        let max_r = mu_eff * fz_r;
-        let long_f = (drive.abs() * 0.35 + brake_force * 0.35).min(max_f * 0.95);
-        let long_r = (drive.abs() * 0.45 + brake_force * 0.45).min(max_r * 0.95);
-        let lat_cap_f = max_f * (1.0 - (long_f / max_f).powi(2)).sqrt().max(0.15);
-        let lat_cap_r = max_r * (1.0 - (long_r / max_r).powi(2)).sqrt().max(0.15);
-        // Minimal high-speed stabilisation: the car must stay loose enough
-        // to drift, so almost no artificial grip is added with speed.
-        let grip_boost = 1.0 + 0.03 * (s[S_U].abs() / 30.0).min(1.0);
-        let lat_cap_f = (lat_cap_f * grip_boost).min(max_f * 1.12);
-        let lat_cap_r = (lat_cap_r * grip_boost).min(max_r * 1.12);
-        // Pacejka-style lateral tire (negative slope: force opposes slip),
-        // peaking around 6 degrees then decaying to ~55% for rally slides.
-        let fyf = -tire_curve(alpha_f) * lat_cap_f * low_speed;
-        let mut fyr = -tire_curve(alpha_r) * lat_cap_r * low_speed;
-        if handbrake {
-            // Rally handbrake: kick the tail out.
-            fyr *= 0.30;
-        }
+        // Tires keep authority at low speed (no stuck sideways).
+        let low_speed = (s[S_U].abs() / 4.0).min(1.0).max(0.4);
+        // Friction circle: front brakes only, rear drive + brakes.
+        let long_f = brake_f_axle;
+        let long_r = (drive + brake_r).abs().min(max_r);
+        let lat_cap_f = (max_f * (1.0 - (long_f / max_f).powi(2)).sqrt().max(0.15)).min(max_f);
+        let cap_r = (max_r * (1.0 - (long_r / max_r).powi(2)).sqrt().max(0.15)).min(max_r);
+        // Handbrake takes 75% of rear grip; power oversteer 55%.
+        let grip_loss = if handbrake { 0.75 } else { 0.55 };
+        let lat_cap_r = cap_r * (1.0 - grip_loss * rear_slip);
+        let fyf = -tire_curve_front(alpha_f) * lat_cap_f * low_speed;
+        let fyr = -tire_curve_rear(alpha_r) * lat_cap_r * low_speed;
         let u_dot = fx / MASS + s[S_V] * s[S_R];
         let v_dot = (fyf * s[S_STEER].cos() + fyr) / MASS - s[S_U] * s[S_R];
-        let r_dot = (AXLE_A * fyf * s[S_STEER].cos() - AXLE_B * fyr) / INERTIA
-            - s[S_R] * (0.70 + 0.005 * s[S_U].abs());
+        let yaw_moment = (AXLE_A * fyf * s[S_STEER].cos() - AXLE_B * fyr) / INERTIA;
+        // Low damping while sliding (rotation may live), but a progressive
+        // catch from ~17° so a slide never becomes a snap spin.
+        let beta = beta_now.abs();
+        let mut damp = (0.50 + 0.002 * s[S_U].abs()) * (1.0 - 0.30 * (beta / 0.20).min(1.0));
+        damp += 2.2 * (beta - 0.30).max(0.0);
+        let r_dot = yaw_moment - s[S_R] * damp;
         s[S_U] += u_dot * dt;
         s[S_V] += v_dot * dt;
         s[S_R] += r_dot * dt;
         if s[S_U].abs() > 88.0 {
             s[S_U] = 88.0 * s[S_U].signum();
+        }
+        // Sideslip clamp: the tires hold the slide beyond MAX_BETA;
+        // excess lateral velocity becomes forward-speed scrub.
+        // This is what lets a full drift be held without a 90° spin.
+        let beta_new = s[S_V].atan2(s[S_U].abs().max(0.001));
+        if beta_new.abs() > MAX_BETA {
+            let excess = (beta_new.abs() - MAX_BETA) * s[S_U].abs();
+            s[S_V] = MAX_BETA.tan() * s[S_U].abs() * beta_new.signum();
+            s[S_U] -= s[S_U].signum() * excess * 0.55;
         }
         if !throttle && !brake && s[S_U].abs() < 0.05 {
             s[S_U] = 0.0;
@@ -427,6 +472,7 @@ impl Simulation {
         self.cars[index].pitch_vel = pitch_vel;
         self.cars[index].roll_vel = roll_vel;
         self.cars[index].reverse_timer = reverse_timer;
+        self.cars[index].rear_slip = rear_slip;
     }
 
     fn ai_input(&mut self, index: usize) -> u32 {
@@ -607,18 +653,27 @@ impl Simulation {
     }
 }
 
-fn tire_curve(slip_angle: f32) -> f32 {
-    // Rally tire: grip rises linearly to the peak around 6 degrees of slip,
-    // then decays to ~55% instead of falling off a cliff. Slides stay
-    // driveable while overdriving the front still washes out.
+fn tire_curve_front(slip_angle: f32) -> f32 {
+    // Front tires wash out after the peak: at large slip angles the front
+    // force drops, so the rear axle can straighten the nose (self-aligning)
+    // and slides can be caught instead of locking into a sideways slide.
+    tire_curve(slip_angle, 0.50)
+}
+
+fn tire_curve_rear(slip_angle: f32) -> f32 {
+    // Rear tires keep a long plateau: even at 40° of slip they still make
+    // ~80% force, so the drift rotation stays controllable.
+    tire_curve(slip_angle, 0.20)
+}
+
+fn tire_curve(slip_angle: f32, falloff: f32) -> f32 {
+    // Peak ~6°, then a gradual decay — no cliff.
     let a = slip_angle.abs();
-    let peak = 0.11;
+    let peak = 0.105;
     if a < peak {
         slip_angle / peak
     } else {
-        // Decays to ~55% of peak grip: sustained, driveable rally slides
-        // instead of an arcade rail.
-        slip_angle.signum() * (1.0 - 0.45 * ((a - peak) / 0.55).min(1.0))
+        slip_angle.signum() * (1.0 - falloff * ((a - peak) / 0.90).min(1.0))
     }
 }
 
@@ -906,5 +961,64 @@ mod tests {
         for i in 0..MAX_CARS {
             assert_eq!(a.car_state(i), b.car_state(i));
         }
+    }
+
+    fn isolated_sim(speed: f32, gear: f32) -> Simulation {
+        let mut sim = Simulation::new();
+        for i in 1..MAX_CARS {
+            sim.cars[i].state[S_X] = 10000.0 + i as f32 * 100.0;
+            sim.cars[i].state[S_Z] = 10000.0;
+        }
+        sim.cars[0].state[S_U] = speed;
+        sim.cars[0].state[S_GEAR] = gear;
+        sim.cars[0].state[S_RPM] = 4000.0;
+        sim
+    }
+
+    fn sideslip(sim: &Simulation) -> f32 {
+        let s = sim.car_state(0);
+        s[S_V].atan2(s[S_U].abs().max(0.001))
+    }
+
+    #[test]
+    fn power_oversteer_recovers_after_countersteer() {
+        let mut sim = isolated_sim(25.0, 3.0);
+        let mut max_beta = 0.0f32;
+        for i in 0..300 {
+            let input = if i < 45 {
+                INPUT_THROTTLE | INPUT_LEFT
+            } else if i < 75 {
+                INPUT_THROTTLE | INPUT_RIGHT
+            } else if i < 105 {
+                INPUT_THROTTLE
+            } else {
+                0
+            };
+            sim.step(1.0 / 60.0, input);
+            max_beta = max_beta.max(sideslip(&sim).abs());
+        }
+        assert!(max_beta > 0.10, "no power oversteer: beta stayed {:.3}", max_beta);
+        assert!(max_beta <= MAX_BETA + 0.01, "spun past the sideslip clamp: {:.3}", max_beta);
+        assert!(sideslip(&sim).abs() < 0.10, "car did not recover: beta {:.3}", sideslip(&sim));
+    }
+
+    #[test]
+    fn handbrake_flick_rotates_the_car() {
+        let mut sim = isolated_sim(22.0, 2.0);
+        for _ in 0..60 {
+            sim.step(1.0 / 60.0, INPUT_THROTTLE | INPUT_LEFT | INPUT_HANDBRAKE);
+        }
+        assert!(sideslip(&sim).abs() > 0.15, "handbrake did not rotate the car");
+    }
+
+    #[test]
+    fn cornering_without_throttle_stays_in_grip() {
+        let mut sim = isolated_sim(20.0, 3.0);
+        let mut max_beta = 0.0f32;
+        for _ in 0..120 {
+            sim.step(1.0 / 60.0, INPUT_LEFT);
+            max_beta = max_beta.max(sideslip(&sim).abs());
+        }
+        assert!(max_beta < 0.20, "cornering without throttle slides: {:.3}", max_beta);
     }
 }
