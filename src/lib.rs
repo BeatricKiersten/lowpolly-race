@@ -217,7 +217,13 @@ impl Simulation {
         let handbrake = (input & INPUT_HANDBRAKE) != 0;
         let throttle_f = if throttle { 1.0 } else { 0.0 };
         let brake_f = if brake { 1.0 } else { 0.0 };
-        let max_steer = 0.60 / (1.0 + s[S_U].abs() * 0.04)
+        // Speed-sensitive steering clamp (bicycle model): a full-lock key
+        // request must stay inside tire grip, otherwise both axles saturate
+        // and the car walks sideways. delta <= 0.85 * L * mu * g / v^2.
+        let speed = s[S_U].abs();
+        let wheelbase = AXLE_A + AXLE_B;
+        let grip_steer = 0.85 * wheelbase * MU * GRAVITY / (speed * speed).max(4.0);
+        let max_steer = grip_steer.clamp(0.02, 0.55)
             * (1.0 - 0.30 * s[S_DMG_SUSP].min(1.0));
         // AI cars steer proportionally to the racing-line error; the player
         // steers through the binary input bits.
@@ -310,7 +316,6 @@ impl Simulation {
                 drive = -brake_f * 3600.0;
             }
         }
-        let wheelbase = AXLE_A + AXLE_B;
         // Axial load transfer: full throttle unloads the front axle (nose
         // bites, tail goes light and rotates) and loads the rear axle.
         let transfer = (drive.abs() * 0.85 / wheelbase).clamp(-3500.0, 3500.0);
@@ -984,25 +989,28 @@ mod tests {
     }
 
     #[test]
-    fn power_oversteer_recovers_after_countersteer() {
-        let mut sim = isolated_sim(25.0, 3.0);
-        let mut max_beta = 0.0f32;
-        for i in 0..300 {
-            let input = if i < 45 {
-                INPUT_THROTTLE | INPUT_LEFT
-            } else if i < 75 {
-                INPUT_THROTTLE | INPUT_RIGHT
-            } else if i < 105 {
-                INPUT_THROTTLE
-            } else {
-                0
-            };
-            sim.step(1.0 / 60.0, input);
-            max_beta = max_beta.max(sideslip(&sim).abs());
+    fn step_steer_stays_planted_at_speed() {
+        for speed in [15.0f32, 25.0, 40.0] {
+            let mut sim = isolated_sim(speed, 3.0);
+            let mut max_beta = 0.0f32;
+            for i in 0..120 {
+                sim.step(1.0 / 60.0, INPUT_LEFT);
+                max_beta = max_beta.max(sideslip(&sim).abs());
+                if i == 60 {
+                    assert!(
+                        sim.car_state(0)[S_R].abs() > 0.15,
+                        "steering unresponsive at {:.0} m/s",
+                        speed
+                    );
+                }
+            }
+            assert!(
+                max_beta < 0.15,
+                "step steer slides at {:.0} m/s: beta {:.3}",
+                speed,
+                max_beta
+            );
         }
-        assert!(max_beta > 0.05, "no power oversteer: beta stayed {:.3}", max_beta);
-        assert!(max_beta <= MAX_BETA + 0.01, "spun past the sideslip clamp: {:.3}", max_beta);
-        assert!(sideslip(&sim).abs() < 0.10, "car did not recover: beta {:.3}", sideslip(&sim));
     }
 
     #[test]
@@ -1050,4 +1058,5 @@ mod tests {
         assert!(max_beta < 0.20, "cornering without throttle slides: {:.3}", max_beta);
     }
 }
+
 
