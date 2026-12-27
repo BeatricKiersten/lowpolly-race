@@ -54,6 +54,9 @@ const WHEEL_RADIUS: f32 = 0.32;
 const FINAL_DRIVE: f32 = 3.4;
 const GRAVITY: f32 = 9.81;
 const MU: f32 = 1.15;
+const DOWNFORCE: f32 = 1.35;
+const YAW_ASSIST: f32 = 3.0;
+const LATERAL_ASSIST: f32 = 1.0;
 const MAX_BETA: f32 = 0.70; // ~40° max sideslip before the tires hold the slide
 const GEAR_RATIOS: [f32; 6] = [3.4, 2.2, 1.6, 1.25, 1.0, 0.72];
 
@@ -222,6 +225,7 @@ impl Simulation {
         // and the car walks sideways. delta <= 0.85 * L * mu * g / v^2.
         let speed = s[S_U].abs();
         let wheelbase = AXLE_A + AXLE_B;
+        let downforce = aero_downforce(speed);
         let grip_steer = 0.85 * wheelbase * MU * GRAVITY / (speed * speed).max(4.0);
         let max_steer = grip_steer.clamp(0.02, 0.55)
             * (1.0 - 0.30 * s[S_DMG_SUSP].min(1.0));
@@ -319,8 +323,10 @@ impl Simulation {
         // Axial load transfer: full throttle unloads the front axle (nose
         // bites, tail goes light and rotates) and loads the rear axle.
         let transfer = (drive.abs() * 0.85 / wheelbase).clamp(-3500.0, 3500.0);
-        let fz_f = (MASS * GRAVITY * AXLE_B / wheelbase - transfer).max(400.0);
-        let fz_r = (MASS * GRAVITY * AXLE_A / wheelbase + transfer).max(400.0);
+        let fz_f = (MASS * GRAVITY * AXLE_B / wheelbase - transfer + downforce * 0.55)
+            .max(400.0);
+        let fz_r = (MASS * GRAVITY * AXLE_A / wheelbase + transfer + downforce * 0.45)
+            .max(400.0);
         let mu_eff = MU
             * (1.0 - 0.15 * s[S_DMG_TIRE].min(1.0))
             * (1.0 - 0.30 * s[S_MUD])
@@ -328,6 +334,7 @@ impl Simulation {
             * if s[S_OFF_TRACK] > 0.5 { 0.65 } else { 1.0 };
         let max_f = mu_eff * fz_f;
         let max_r = mu_eff * fz_r;
+        let grip_accel = mu_eff * (GRAVITY + downforce / MASS);
         // RWD traction limit: excess torque spins the wheels (wheelspin)
         // instead of adding force — full throttle can now break traction.
         if drive.abs() > max_r {
@@ -406,15 +413,23 @@ impl Simulation {
         let lat_cap_r = cap_r * (1.0 - grip_loss * rear_slip);
         let fyf = -tire_curve_front(alpha_f) * lat_cap_f * low_speed;
         let fyr = -tire_curve_rear(alpha_r) * lat_cap_r * low_speed;
+        let assist_active = index == 0 && !handbrake && rear_slip < 0.30 && s[S_U] > 4.0;
+        let assist_grip = (mu_eff / MU).clamp(0.0, 1.0);
+        let yaw_limit = grip_accel / speed.max(1.0);
+        let yaw_target = (s[S_U] * s[S_STEER] / wheelbase * assist_grip)
+            .clamp(-yaw_limit, yaw_limit);
+        let yaw_assist = if assist_active { YAW_ASSIST * assist_grip } else { 0.0 };
+        let lateral_assist = if assist_active { LATERAL_ASSIST * assist_grip } else { 0.0 };
         let u_dot = fx / MASS + s[S_V] * s[S_R];
-        let v_dot = (fyf * s[S_STEER].cos() + fyr) / MASS - s[S_U] * s[S_R];
+        let v_dot = (fyf * s[S_STEER].cos() + fyr) / MASS - s[S_U] * s[S_R]
+            - s[S_V] * lateral_assist;
         let yaw_moment = (AXLE_A * fyf * s[S_STEER].cos() - AXLE_B * fyr) / INERTIA;
         // Low damping while sliding (rotation may live), but a progressive
         // catch from ~17° so a slide never becomes a snap spin.
         let beta = beta_now.abs();
         let mut damp = (0.85 + 0.003 * s[S_U].abs()) * (1.0 - 0.30 * (beta / 0.20).min(1.0));
         damp += 2.5 * (beta - 0.22).max(0.0);
-        let r_dot = yaw_moment - s[S_R] * damp;
+        let r_dot = yaw_moment - s[S_R] * damp + (yaw_target - s[S_R]) * yaw_assist;
         s[S_U] += u_dot * dt;
         s[S_V] += v_dot * dt;
         s[S_R] += r_dot * dt;
@@ -659,6 +674,10 @@ impl Simulation {
         self.cars[index].state[S_OFF_TRACK] = if lateral.abs() > TRACK_HALF_WIDTH { 1.0 } else { 0.0 };
         self.cars[index].track_index = best;
     }
+}
+
+fn aero_downforce(speed: f32) -> f32 {
+    DOWNFORCE * speed * speed
 }
 
 fn tire_curve_front(slip_angle: f32) -> f32 {
@@ -990,7 +1009,7 @@ mod tests {
 
     #[test]
     fn step_steer_stays_planted_at_speed() {
-        for speed in [15.0f32, 25.0, 40.0] {
+        for speed in [15.0f32, 25.0, 40.0, 60.0, 80.0] {
             let mut sim = isolated_sim(speed, 3.0);
             let mut max_beta = 0.0f32;
             for i in 0..120 {
@@ -1011,6 +1030,13 @@ mod tests {
                 max_beta
             );
         }
+    }
+
+    #[test]
+    fn downforce_grows_with_speed_squared() {
+        assert_eq!(aero_downforce(0.0), 0.0);
+        assert!((aero_downforce(20.0) - 4.0 * aero_downforce(10.0)).abs() < 0.001);
+        assert!(aero_downforce(60.0) > aero_downforce(40.0));
     }
 
     #[test]
