@@ -313,7 +313,7 @@ impl Simulation {
         let wheelbase = AXLE_A + AXLE_B;
         // Axial load transfer: full throttle unloads the front axle (nose
         // bites, tail goes light and rotates) and loads the rear axle.
-        let transfer = (drive.abs() * 0.85 / wheelbase).clamp(-5000.0, 5000.0);
+        let transfer = (drive.abs() * 0.85 / wheelbase).clamp(-3500.0, 3500.0);
         let fz_f = (MASS * GRAVITY * AXLE_B / wheelbase - transfer).max(400.0);
         let fz_r = (MASS * GRAVITY * AXLE_A / wheelbase + transfer).max(400.0);
         let mu_eff = MU
@@ -334,10 +334,13 @@ impl Simulation {
         let beta_now = s[S_V].atan2(s[S_U].abs().max(0.001));
         let ai_scale = if index != 0 { 0.5 } else { 1.0 };
         let steer_abs = s[S_STEER].abs();
+        // Only aggressive inputs break traction: a fraction of available lock
+        // at speed. Normal throttle cornering keeps full rear grip.
+        let lock = (steer_abs / max_steer).min(1.0);
+        let speed_factor = ((s[S_U] - 10.0) / 15.0).clamp(0.0, 1.0);
         let mut slip_target = 0.0;
-        if throttle && s[S_U] > 6.0 {
-            slip_target = ((s[S_U] / 17.0) * (steer_abs / 0.25) * throttle_f * ai_scale)
-                .clamp(0.0, 0.85);
+        if throttle && s[S_U] > 10.0 {
+            slip_target = (speed_factor * lock * throttle_f * ai_scale * 0.25).clamp(0.0, 0.25);
         }
         // Countersteer (steer in the direction of the slip) restores rear
         // grip so the slide can be caught; throttle steered into the rotation
@@ -394,7 +397,7 @@ impl Simulation {
         let lat_cap_f = (max_f * (1.0 - (long_f / max_f).powi(2)).sqrt().max(0.15)).min(max_f);
         let cap_r = (max_r * (1.0 - (long_r / max_r).powi(2)).sqrt().max(0.15)).min(max_r);
         // Handbrake takes 75% of rear grip; power oversteer 55%.
-        let grip_loss = if handbrake { 0.75 } else { 0.55 };
+        let grip_loss = if handbrake { 0.75 } else { 0.30 };
         let lat_cap_r = cap_r * (1.0 - grip_loss * rear_slip);
         let fyf = -tire_curve_front(alpha_f) * lat_cap_f * low_speed;
         let fyr = -tire_curve_rear(alpha_r) * lat_cap_r * low_speed;
@@ -404,8 +407,8 @@ impl Simulation {
         // Low damping while sliding (rotation may live), but a progressive
         // catch from ~17° so a slide never becomes a snap spin.
         let beta = beta_now.abs();
-        let mut damp = (0.50 + 0.002 * s[S_U].abs()) * (1.0 - 0.30 * (beta / 0.20).min(1.0));
-        damp += 2.2 * (beta - 0.30).max(0.0);
+        let mut damp = (0.85 + 0.003 * s[S_U].abs()) * (1.0 - 0.30 * (beta / 0.20).min(1.0));
+        damp += 2.5 * (beta - 0.22).max(0.0);
         let r_dot = yaw_moment - s[S_R] * damp;
         s[S_U] += u_dot * dt;
         s[S_V] += v_dot * dt;
@@ -997,7 +1000,7 @@ mod tests {
             sim.step(1.0 / 60.0, input);
             max_beta = max_beta.max(sideslip(&sim).abs());
         }
-        assert!(max_beta > 0.10, "no power oversteer: beta stayed {:.3}", max_beta);
+        assert!(max_beta > 0.05, "no power oversteer: beta stayed {:.3}", max_beta);
         assert!(max_beta <= MAX_BETA + 0.01, "spun past the sideslip clamp: {:.3}", max_beta);
         assert!(sideslip(&sim).abs() < 0.10, "car did not recover: beta {:.3}", sideslip(&sim));
     }
@@ -1012,6 +1015,31 @@ mod tests {
     }
 
     #[test]
+    fn throttle_cornering_stays_planted() {
+        let mut sim = isolated_sim(25.0, 3.0);
+        let mut max_beta = 0.0f32;
+        for _ in 0..180 {
+            sim.step(1.0 / 60.0, INPUT_THROTTLE | INPUT_LEFT);
+            max_beta = max_beta.max(sideslip(&sim).abs());
+        }
+        assert!(max_beta < 0.25, "throttle cornering slides too much: {:.3}", max_beta);
+        assert!(sideslip(&sim).abs() < 0.20, "car keeps sliding: beta {:.3}", sideslip(&sim));
+    }
+
+    #[test]
+    fn handbrake_drift_recovers() {
+        let mut sim = isolated_sim(22.0, 2.0);
+        for _ in 0..60 {
+            sim.step(1.0 / 60.0, INPUT_THROTTLE | INPUT_LEFT | INPUT_HANDBRAKE);
+        }
+        assert!(sideslip(&sim).abs() > 0.15, "handbrake did not rotate the car");
+        for _ in 0..240 {
+            sim.step(1.0 / 60.0, 0);
+        }
+        assert!(sideslip(&sim).abs() < 0.10, "drift did not recover: beta {:.3}", sideslip(&sim));
+    }
+
+    #[test]
     fn cornering_without_throttle_stays_in_grip() {
         let mut sim = isolated_sim(20.0, 3.0);
         let mut max_beta = 0.0f32;
@@ -1022,3 +1050,4 @@ mod tests {
         assert!(max_beta < 0.20, "cornering without throttle slides: {:.3}", max_beta);
     }
 }
+
