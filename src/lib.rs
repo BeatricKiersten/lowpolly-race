@@ -60,10 +60,10 @@ const WHEEL_RADIUS: f32 = 0.32;
 const FINAL_DRIVE: f32 = 3.4;
 const GRAVITY: f32 = 9.81;
 const MU: f32 = 1.15;
-const DOWNFORCE: f32 = 1.35;
-const YAW_ASSIST: f32 = 3.0;
-const LATERAL_ASSIST: f32 = 1.0;
-const MAX_BETA: f32 = 0.70; // ~40° max sideslip before the tires hold the slide
+const DOWNFORCE: f32 = 0.80;
+const YAW_ASSIST: f32 = 2.6;
+const LATERAL_ASSIST: f32 = 0.65;
+const MAX_BETA: f32 = 0.88; // ~50° max sideslip before the tires hold the slide
 const GEAR_RATIOS: [f32; 6] = [3.4, 2.2, 1.6, 1.25, 1.0, 0.72];
 
 #[repr(C)]
@@ -418,8 +418,8 @@ impl Simulation {
         let speed = s[S_U].abs();
         let wheelbase = AXLE_A + AXLE_B;
         let downforce = aero_downforce(speed);
-        let grip_steer = 0.85 * wheelbase * MU * GRAVITY / (speed * speed).max(4.0);
-        let max_steer = grip_steer.clamp(0.02, 0.55)
+        let grip_steer = 1.25 * wheelbase * MU * GRAVITY / (speed * speed).max(4.0);
+        let max_steer = grip_steer.clamp(0.024, 0.55)
             * (1.0 - 0.30 * s[S_DMG_SUSP].min(1.0));
         // AI cars steer proportionally to the racing-line error; the player
         // steers through the binary input bits.
@@ -542,10 +542,15 @@ impl Simulation {
         // Only aggressive inputs break traction: a fraction of available lock
         // at speed. Normal throttle cornering keeps full rear grip.
         let lock = (steer_abs / max_steer).min(1.0);
-        let speed_factor = ((s[S_U] - 10.0) / 15.0).clamp(0.0, 1.0);
+        let speed_factor = ((s[S_U] - 34.5) / 14.0).clamp(0.0, 1.0);
         let mut slip_target = 0.0;
-        if throttle && s[S_U] > 10.0 && drive.abs() > 300.0 {
-            slip_target = (speed_factor * lock * throttle_f * ai_scale * 0.25).clamp(0.0, 0.25);
+        if throttle && s[S_U] > 8.0 && drive.abs() > 300.0 {
+            slip_target = (speed_factor * lock * throttle_f * ai_scale * 0.78).clamp(0.0, 0.78);
+        }
+        // Trail braking on loose ground rotates the tail.
+        if brake && !handbrake && s[S_U] > 10.0 && lock > 0.25 {
+            let brake_rot = ((s[S_U] - 8.0) / 22.0).clamp(0.0, 1.0);
+            slip_target = slip_target.max(brake_rot * lock * 0.60 * ai_scale);
         }
         // Countersteer (steer in the direction of the slip) restores rear
         // grip so the slide can be caught; throttle steered into the rotation
@@ -563,7 +568,7 @@ impl Simulation {
         // Brake bias 62/38 front; the handbrake locks only the rear wheels.
         let mut brake_force = 0.0;
         if gear > 0 && brake && s[S_U] > 0.3 {
-            brake_force = 14000.0 * brake_f;
+            brake_force = 23000.0 * brake_f;
         }
         if gear < 0 && throttle && s[S_U] < -0.3 {
             brake_force = 10000.0;
@@ -571,7 +576,7 @@ impl Simulation {
         let brake_f_axle = brake_force * 0.62;
         let mut brake_r = brake_force * 0.38;
         if handbrake {
-            brake_r += 5200.0;
+            brake_r += 9000.0;
         }
         let brake_total = (brake_f_axle + brake_r).min(MASS * s[S_U].abs() / dt) * grip;
         let slip = s[S_SLIP].clamp(0.0, 1.0);
@@ -591,23 +596,23 @@ impl Simulation {
         let gravity_f = -MASS * GRAVITY * s[S_GRADE].sin() * grip;
         let mut fx = drive - drag - (rolling + engine_brake + scrub) * grip
             - brake_total * s[S_U].signum() + gravity_f;
-        fx = fx.clamp(-14000.0, 14000.0);
+        fx = fx.clamp(-26000.0, 14000.0);
         let slip_speed = s[S_U].abs().max(2.0);
         let alpha_f = (s[S_V] + AXLE_A * s[S_R]).atan2(slip_speed) - s[S_STEER];
         let alpha_r = (s[S_V] - AXLE_B * s[S_R]).atan2(slip_speed);
         // Tires keep authority at low speed (no stuck sideways).
         let low_speed = (s[S_U].abs() / 4.0).min(1.0).max(0.4);
         // Friction circle: front brakes only, rear drive + brakes.
-        let long_f = brake_f_axle;
+        let long_f = brake_f_axle.min(max_f * 0.88);
         let long_r = (drive + brake_r).abs().min(max_r);
         let lat_cap_f = (max_f * (1.0 - (long_f / max_f).powi(2)).sqrt().max(0.15)).min(max_f);
         let cap_r = (max_r * (1.0 - (long_r / max_r).powi(2)).sqrt().max(0.15)).min(max_r);
         // Handbrake takes 75% of rear grip; power oversteer 55%.
-        let grip_loss = if handbrake { 0.75 } else { 0.30 };
+        let grip_loss = if handbrake { 0.88 } else { 0.55 };
         let lat_cap_r = cap_r * (1.0 - grip_loss * rear_slip);
         let fyf = -tire_curve_front(alpha_f) * lat_cap_f * low_speed * grip;
         let fyr = -tire_curve_rear(alpha_r) * lat_cap_r * low_speed * grip;
-        let assist_active = index == 0 && !handbrake && rear_slip < 0.30 && s[S_U] > 4.0;
+        let assist_active = index == 0 && !handbrake && rear_slip < 0.18 && s[S_U] > 4.0;
         let assist_grip = (mu_eff / MU).clamp(0.0, 1.0);
         let yaw_limit = grip_accel / speed.max(1.0);
         let yaw_target = (s[S_U] * s[S_STEER] / wheelbase * assist_grip)
@@ -625,8 +630,8 @@ impl Simulation {
         // Low damping while sliding (rotation may live), but a progressive
         // catch from ~17° so a slide never becomes a snap spin.
         let beta = beta_now.abs();
-        let mut damp = (0.85 + 0.003 * s[S_U].abs()) * (1.0 - 0.30 * (beta / 0.20).min(1.0));
-        damp += 2.5 * (beta - 0.22).max(0.0);
+        let mut damp = (0.60 + 0.002 * s[S_U].abs()) * (1.0 - 0.35 * (beta / 0.20).min(1.0));
+        damp += 2.2 * (beta - 0.30).max(0.0);
         let r_dot = yaw_moment - s[S_R] * damp + (yaw_target - s[S_R]) * yaw_assist;
         s[S_U] += u_dot * dt;
         s[S_V] += v_dot * dt;
